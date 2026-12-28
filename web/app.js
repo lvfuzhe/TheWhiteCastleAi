@@ -1,3 +1,4 @@
+import { deviceOptions, performanceText } from './devices.js';
 import { artUrl, diceAsset, element, picture, seatNames } from './ui.js';
 import { renderTreeColumns, treeNodeLabel } from './tree-columns.js';
 import { setWorkspacePanelAvailable, showWorkspacePanel } from './workspace-tabs.js';
@@ -14,6 +15,7 @@ const treeColumns = byId('tree-columns');
 const currentColumn = byId('current-tree-column');
 const modelSelect = byId('model-select');
 const loadModel = byId('load-model');
+const searchDevice = byId('search-device');
 let engine;
 const configurationList = byId('configuration-list');
 const searchArchiveList = byId('search-archive-list');
@@ -36,6 +38,9 @@ const roundRollPreviewLimit = 50;
 function showPolicyHint() {
   const tree = currentTree;
   const hint = byId('policy-hint');
+  const performance = byId('search-performance');
+  performance.hidden = !tree?.inferenceDevice;
+  if (!performance.hidden) performance.textContent = [performanceText(tree), tree.inferenceWarning].filter(Boolean).join(' · ');
   if (!tree) {
     hint.textContent = '新搜索需要已训练的策略价值网络。';
     return;
@@ -61,6 +66,7 @@ async function refreshModels(reset = false) {
   if (!models.length) models.push(new Option('暂无可用模型', ''));
   modelSelect.replaceChildren(...models);
   if (models.some(item => item.value === chosen)) modelSelect.value = chosen;
+  if (reset || !engine) deviceOptions(searchDevice, next.devices, next.device);
   engine = next;
   const update = byId('model-update');
   update.textContent = next.updated
@@ -73,18 +79,20 @@ async function refreshModels(reset = false) {
 }
 
 function updateModelControls() {
-  modelSelect.disabled = loadModel.disabled = busy || Boolean(activeSearch) || dirty || !position || !modelSelect.value;
-  loadModel.textContent = currentTree && !engine?.archive && modelSelect.value === engine?.selected ? '重新载入' : '载入模型';
+  searchDevice.disabled = modelSelect.disabled = loadModel.disabled = busy || Boolean(activeSearch) || dirty || !position || !modelSelect.value;
+  loadModel.textContent = currentTree && !engine?.archive && modelSelect.value === engine?.selected
+    ? searchDevice.value === engine.device ? '重新载入' : '应用设备' : '载入模型';
 }
 
 document.addEventListener('training-saved', () => refreshModels().catch(() => {}));
 modelSelect.addEventListener('change', updateModelControls);
+searchDevice.addEventListener('change', updateModelControls);
 loadModel.addEventListener('click', () => {
   if (currentTree && (rootSamples || currentTree.path.length || currentTree.placementFilter ||
       currentTree.actions.some(action => action.closed)) &&
       !confirm('载入模型将保留根盘面，清空当前搜索树、分支设置和采样。请先保存需要保留的搜索。继续载入？')) return;
   runWorkspaceRequest(async () => {
-    const response = await request('/api/policy/select', { revision: position.revision, id: modelSelect.value });
+    const response = await request('/api/policy/select', { revision: position.revision, id: modelSelect.value, device: searchDevice.value });
     await showNewPosition(await response.json());
   });
 });

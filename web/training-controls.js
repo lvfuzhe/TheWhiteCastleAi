@@ -1,3 +1,5 @@
+import { deviceOptions, performanceText } from './devices.js';
+
 const byId = id => document.getElementById(id);
 const count = n => n == null ? '—' : n.toLocaleString('zh-CN');
 const states = {
@@ -30,6 +32,8 @@ export function initTraining(refreshHistory) {
   const form = byId('training-form');
   const fields = byId('job-settings');
   const inputs = [...fields.querySelectorAll('input')];
+  const trainingDevice = byId('job-device');
+  const inferenceDevice = byId('job-inference');
   const start = byId('job-start'), pause = byId('job-pause');
   const finish = byId('job-finish'), stop = byId('job-stop');
   const progress = byId('job-progress');
@@ -43,7 +47,8 @@ export function initTraining(refreshHistory) {
   }
 
   function settings() {
-    return Object.fromEntries(inputs.map(input => [input.name, input.value === '' ? null : input.valueAsNumber]));
+    const values = Object.fromEntries(inputs.map(input => [input.name, input.value === '' ? null : input.valueAsNumber]));
+    return { ...values, device: trainingDevice.value, inferenceDevice: inferenceDevice.value };
   }
 
   function budget() {
@@ -79,7 +84,11 @@ export function initTraining(refreshHistory) {
 
   function render(next) {
     // Polls must not overwrite a new configuration being edited after a run.
-    if (!job || job.id !== next.id || (next.active && !job.active)) fill(next.settings);
+    if (!job || job.id !== next.id || (next.active && !job.active)) {
+      deviceOptions(trainingDevice, next.devices, next.settings.device);
+      deviceOptions(inferenceDevice, next.devices, next.settings.inferenceDevice);
+      fill(next.settings);
+    }
     if (next.state === 'stopped' && next.progress && job?.state !== 'stopped') {
       const completed = next.progress.round - (next.progress.stage === 'saved' ? 0 : 1);
       form.elements.epochs.value = Math.max(1, next.settings.epochs - completed);
@@ -88,6 +97,12 @@ export function initTraining(refreshHistory) {
     const saved = job?.active && (!next.active || (next.progress?.round ?? 0) > (job.progress?.round ?? 1));
     job = next;
     const p = job.progress;
+    const hardware = job.devices.map(name => name.toUpperCase()).join(' / ') || '未检测到 PyTorch';
+    byId('job-performance').textContent = p ? performanceText(p)
+      : '可用设备 ' + hardware + ' · 自动训练优先使用 ' + (job.devices[0]?.toUpperCase() ?? '—');
+    const warning = byId('job-device-warning');
+    warning.textContent = [p?.deviceWarning, p?.inferenceWarning].filter(Boolean).join(' ');
+    warning.hidden = !warning.textContent;
     byId('training-tab').dataset.active = String(job.active);
     byId('job-state').textContent = states[job.state];
     byId('job-state').dataset.state = job.state;

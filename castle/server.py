@@ -14,6 +14,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from .bga import Login
+from .devices import DEVICES
 from .samples import import_archives
 from .search import margin_weight
 from .storage import DEFAULT_DIR
@@ -249,8 +250,10 @@ class CastleServer(ThreadingHTTPServer):
             self.workspace.training.close()
 
 
-def create_server(port=5077, directory=DEFAULT_DIR, model=None, weight=0.0, training_dir=None):
-    workspace = Workspace(directory, model, weight, training_dir)
+def create_server(
+    port=5077, directory=DEFAULT_DIR, model=None, weight=0.0, training_dir=None, device="auto"
+):
+    workspace = Workspace(directory, model, weight, training_dir, device)
     server = CastleServer(("127.0.0.1", port), Handler)
     server.workspace = workspace
     server.login = Login()
@@ -262,13 +265,14 @@ def main():
     cli.add_argument("--port", type=int, default=5077)
     cli.add_argument("--data-dir", type=Path, default=DEFAULT_DIR)
     cli.add_argument("--model", type=Path, help="initial neural export (defaults to best.json)")
+    cli.add_argument("--device", choices=DEVICES, default="auto", help="web search inference device")
     cli.add_argument("--margin-weight", type=margin_weight, default=0.0)
     cli.add_argument(
         "--training-dir", type=Path, help="local training output or existing checkpoint directory"
     )
     args = cli.parse_args()
     with create_server(
-        args.port, args.data_dir, args.model, args.margin_weight, args.training_dir
+        args.port, args.data_dir, args.model, args.margin_weight, args.training_dir, args.device
     ) as server:
         print(f"http://127.0.0.1:{server.server_port}", flush=True)
         try:

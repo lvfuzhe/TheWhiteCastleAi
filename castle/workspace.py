@@ -3,11 +3,13 @@
 import sqlite3
 from pathlib import Path
 from threading import Event, RLock
+from time import perf_counter
 
 from . import editor
 from .catalog import catalog
 from .collector import GOALS, collect
 from .dataset import Dataset
+from .devices import DEVICES, available
 from .history import model_files, model_version, read_history, run_directory
 from .policy import BASELINE, MODEL, Policy
 from .report import describe
@@ -36,13 +38,15 @@ def request_policy(data):
 
 
 class Workspace:
-    def __init__(self, directory=DEFAULT_DIR, model=None, weight=0.0, training_dir=None):
+    def __init__(self, directory=DEFAULT_DIR, model=None, weight=0.0, training_dir=None, device="auto"):
         self.lock = RLock()
         self.store = Store(directory)
         self.samples = Dataset(self.store.root / "samples.sqlite3")
         self.pause_file = self.store.root / "collection.paused"
         self.collecting = not self.pause_file.exists()
         self.collection_error = None
+        check(device in DEVICES, "请选择有效的推理设备。")
+        self.device = device
         self.initial_model = self.model = model or default_model()
         original = run_directory(self.initial_model)
         bundled = (MODEL.parent / "puct").resolve()
@@ -109,16 +113,19 @@ class Workspace:
             "strategies": self.tree.goals if self.tree else GOALS,
             "revision": self.revision,
             "models": choices,
+            "devices": available(),
+            "device": self.device,
             "selected": selected,
             "updated": updated,
             "archive": self.archive_options is not None,
         }
 
-    def model_tree(self, path):
+    def model_tree(self, path, device):
         check(path.is_file(), "未找到晋级模型，请先训练或选择已有的神经网络。")
         policy = Policy.load(path)
         check(hasattr(policy, "predict"), "新搜索需要策略价值网络，请选择神经网络模型。")
         policy.margin_weight = self.margin_weight
+        policy.use_device(device)
         return Search(self.root, GOALS, policy)
 
     def search_options(self, data):
@@ -129,7 +136,7 @@ class Workspace:
         mode = request_policy(data)
         if mode == "active":
             if self.tree is None or (self.archive_options is None and not self.tree.puct):
-                self.tree = self.model_tree(self.model)
+                self.tree = self.model_tree(self.model, self.device)
             return self.tree
         strategies = goals(data)
         check(mode in ("heuristic", "model"), "请选择有效的模拟策略。")
@@ -142,6 +149,8 @@ class Workspace:
             policy = BASELINE if mode == "heuristic" else Policy.load(self.model)
             if policy is not BASELINE:
                 policy.margin_weight = self.margin_weight
+                if hasattr(policy, "use_device"):
+                    policy.use_device(self.device)
             self.tree = Search(self.root, strategies, policy)
             self.archive_options = None
         return self.tree
@@ -238,8 +247,9 @@ class Workspace:
             if path == "policy/select":
                 model = self.available_models().get(data["id"])
                 check(model is not None, "模型不存在，请刷新后重试。")
-                tree = self.model_tree(model)
-                self.model = model
+                device = data.get("device", self.device)
+                tree = self.model_tree(model, device)
+                self.model, self.device = model, device
                 return self.replace(self.root, tree)
             if path == "position":
                 return self.replace(editor.edit(self.position(data.get("path")), data))
@@ -264,6 +274,8 @@ class Workspace:
                 s, saved, tree = self.store.load(data["id"], path.startswith("search"))
                 if tree is None:
                     return {"position": self.replace(s), "setup": saved["setup"]}
+                if hasattr(tree.policy, "use_device"):
+                    tree.policy.use_device(self.device)
                 node, trail = tree.walk(saved["path"])
                 settings = saved["settings"]
                 settings["policy"] = "heuristic" if tree.policy is BASELINE else "model"
@@ -304,12 +316,17 @@ class Workspace:
 
     def frames(self, tree, job, opts, stop):
         focus, trail, _, target = job
+        started = perf_counter()
+        before = getattr(tree.policy, "predictions", 0)
         last = done = 0
         try:
             for status, done in tree.run(job, opts, stop):
                 if done - last >= 2048 or (status != "running" and done > last):
                     self.capture(tree, focus)
                     last = done
+                if tree.puct:
+                    count = tree.policy.predictions - before
+                    tree.inferences_per_second = round(count / (perf_counter() - started), 1)
                 frame = {
                     "status": status,
                     "iterations": tree.root.stats.n,

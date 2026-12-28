@@ -1,12 +1,14 @@
 """Optional PyTorch policy/value network and portable, data-only web weights."""
 
 import base64
+import copy
 
 import numpy as np
 import torch
 from torch import nn
 from torch.nn.utils.rnn import pad_sequence
 
+from .devices import fallback, resolve
 from .encoding import ACTION_SIZE, BOARD_SIZE, TASK_SIZE, board, candidates, tasks
 from .state import check
 from .tree import Value
@@ -21,19 +23,20 @@ def observe(s, moves):
     return tuple(np.asarray(x, dtype=np.float32) for x in (board(s), tasks(s), candidates(s, moves)))
 
 
-def batch(observations):
+def batch(observations, device="cpu"):
     boards, queues, moves = zip(*observations)
     lengths = torch.tensor([len(q) for q in queues])
     counts = torch.tensor([len(m) for m in moves])
     rows = pad_sequence(list(map(torch.as_tensor, moves)), batch_first=True)
     mask = torch.arange(rows.size(1))[None, :] < counts[:, None]
-    return (
+    data = (
         torch.from_numpy(np.stack(boards)),
         pad_sequence(list(map(torch.as_tensor, queues)), batch_first=True),
         lengths,
         rows,
         mask,
     )
+    return data if str(device) == "cpu" else tuple(tensor.to(device) for tensor in data)
 
 
 class Residual(nn.Module):
@@ -73,12 +76,38 @@ class Network(nn.Module):
 
 class NeuralPolicy:
     def __init__(self, net):
-        self.net = net.eval()
+        self._cpu_net = self.net = net.eval()
+        self.predictions = 0
+        self.device_warning = None
+
+    @property
+    def device(self):
+        return next(self.net.parameters()).device.type
+
+    def use_device(self, request):
+        device, self.device_warning = resolve(request, inference=True)
+        # Retain the original weights even if the accelerator cannot copy them back.
+        self.net = self._cpu_net
+        if device != "cpu":
+            try:
+                self.net = copy.deepcopy(self._cpu_net).to(device)
+            except (RuntimeError, NotImplementedError) as exc:
+                self.device_warning = fallback(device, exc)
+        return self
+
+    def sync(self):
+        if self.net is self._cpu_net:
+            return
+        try:
+            self.net.load_state_dict(self._cpu_net.state_dict())
+        except (RuntimeError, NotImplementedError) as exc:
+            self.device_warning = fallback(self.device, exc)
+            self.net = self._cpu_net
 
     @property
     def weights(self):
         # The web archive never needs pickle or a reference to a mutable training file.
-        vector = torch.nn.utils.parameters_to_vector(self.net.parameters()).detach().cpu()
+        vector = torch.nn.utils.parameters_to_vector(self._cpu_net.parameters()).detach().cpu()
         raw = vector.numpy().astype("<f4", copy=False).tobytes()
         return {"format": FORMAT, "data": base64.b64encode(raw).decode("ascii")}
 
@@ -97,15 +126,33 @@ class NeuralPolicy:
         return cls(net)
 
     @torch.inference_mode()
+    def predict_batch(self, observations):
+        try:
+            results = self._predict_batch(observations)
+        except (RuntimeError, NotImplementedError) as exc:
+            if self.net is self._cpu_net:
+                raise
+            self.device_warning = fallback(self.device, exc)
+            self.net = self._cpu_net
+            results = self._predict_batch(observations)
+        self.predictions += len(observations)
+        return results
+
+    def _predict_batch(self, observations):
+        logits, values = self.net(*batch(observations, self.device))
+        priors = logits.softmax(1).tolist()
+        values[:, 0].sigmoid_()
+        results = []
+        for observation, row, (win, margin, total) in zip(
+            observations, priors, values.tolist(), strict=True
+        ):
+            mean = (total + 0.5) * SCORE_SCALE
+            delta = margin * MARGIN_SCALE / 2
+            results.append((row[: len(observation[2])], Value(mean + delta, mean - delta, win)))
+        return results
+
     def predict(self, observation):
-        logits, values = self.net(*batch([observation]))
-        margin, total = values[0, 1:].tolist()
-        # Predict the mean of both final scores as well as their difference for the analysis UI.
-        mean = (total + 0.5) * SCORE_SCALE
-        delta = margin * MARGIN_SCALE / 2
-        return logits[0].softmax(0).tolist(), Value(
-            mean + delta, mean - delta, torch.sigmoid(values[0, 0]).item()
-        )
+        return self.predict_batch([observation])[0]
 
     def rank(self, s, moves):
         return self.predict(observe(s, moves))[0]

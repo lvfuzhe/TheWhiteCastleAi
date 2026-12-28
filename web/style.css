@@ -160,7 +160,7 @@ fieldset { border: 0; margin: 0; padding: 0; min-inline-size: 0; }
 .analysis-head { padding: 12px 17px 9px; }
 .analysis-title, .search-controls { display: flex; align-items: center; gap: 8px; }
 .analysis-title { flex-wrap: wrap; justify-content: space-between; }
-.model-controls { margin-top: 8px; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: end; }
+.model-controls { margin-top: 8px; display: grid; grid-template-columns: minmax(0, 1fr) minmax(97px, .45fr) auto; gap: 8px; align-items: end; }
 .model-controls span { color: #d5d2c1; }
 .model-controls select { color: #faf5e9; border-color: #646b5d; background: #343a31; font-size: .83rem; }
 .model-controls .button { min-height: 35px; }
@@ -353,4 +353,13 @@ fieldset { border: 0; margin: 0; padding: 0; min-inline-size: 0; }
 @container workspace-editor (max-width: 480px) {
   .job-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .job-actions .button { padding-inline: 7px; }
+}
+
+.job-fields.job-devices { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+#training-panel #job-performance { color: #276049; margin: -6px 0 13px; font-variant-numeric: tabular-nums; }
+#training-panel #job-device-warning { color: var(--red); }
+#search-performance { color: #b8d2ae; margin-top: 4px; font-size: .8rem; overflow-wrap: anywhere; }
+@media (max-width: 490px) {
+  .model-controls { grid-template-columns: minmax(0, 1fr) auto; }
+  .model-controls label:first-child { grid-column: 1 / -1; }
 }

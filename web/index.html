@@ -82,6 +82,8 @@
             <progress id="job-progress" value="0" max="1" aria-label="当前训练阶段进度"></progress>
             <div class="training-heading"><span id="job-count"></span><span id="job-source"></span></div>
           </div>
+          <p id="job-performance"></p>
+          <p id="job-device-warning" role="status" hidden></p>
           <form id="training-form">
             <fieldset id="job-settings" disabled>
               <div class="training-heading">
@@ -98,6 +100,10 @@
                 <label><span>并行进程数</span><input type="number" name="workers" min="1" max="32" required></label>
                 <label><span>每对手换座组数</span><input type="number" name="evalGames" min="1" max="1000" required></label>
                 <label><span>手动样本上限 (%)</span><input type="number" name="samplePercent" min="0" max="99" required></label>
+              </div>
+              <div class="job-fields job-devices">
+                <label><span>网络训练设备</span><select id="job-device" name="device"></select></label>
+                <label><span>自博弈 / 评测推理</span><select id="job-inference" name="inferenceDevice"></select></label>
               </div>
               <details id="job-advanced">
                 <summary>高级参数</summary>
@@ -210,9 +216,13 @@
             <label><span>训练模型</span>
               <select id="model-select" disabled></select>
             </label>
+            <label><span>搜索推理设备</span>
+              <select id="search-device" disabled></select>
+            </label>
             <button class="button execute" id="load-model" disabled>重新载入</button>
           </div>
           <p id="model-info" hidden></p>
+          <p id="search-performance" hidden></p>
           <p id="policy-hint"></p>
           <p id="model-update" role="status" hidden></p>
           <div class="search-controls">

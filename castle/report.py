@@ -182,6 +182,9 @@ def describe(tree, node, trail, opts, revision, pending=False):
     view.update(
         puct=tree.puct,
         marginWeight=tree.margin_weight,
+        inferenceDevice=getattr(tree.policy, "device", None),
+        inferenceWarning=getattr(tree.policy, "device_warning", None),
+        inferencesPerSecond=getattr(tree, "inferences_per_second", None),
         modelInfo=getattr(tree.policy, "info", None),
         parentPath=path[:-1],
         breadcrumbs=[e.label for _, e in trail],

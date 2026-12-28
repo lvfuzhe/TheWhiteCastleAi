@@ -1,4 +1,4 @@
-"""CPU policy iteration: PUCT games, replay updates, paired evaluation and promotion."""
+"""Policy iteration with PUCT games, replay updates, paired evaluation and promotion."""
 
 import argparse
 import copy
@@ -8,6 +8,7 @@ import os
 import random
 from collections import deque
 from pathlib import Path
+from time import perf_counter
 
 import numpy as np
 import torch
@@ -16,6 +17,7 @@ from torch.nn.utils.rnn import pad_sequence
 
 from .arena import Arena, summarize
 from .dataset import Dataset, action_key, restore_state
+from .devices import DEVICES, fallback, resolve
 from .history import games_at, read_history
 from .neural import FORMAT, MARGIN_SCALE, SCORE_SCALE, Network, NeuralPolicy, batch, observe
 from .policy import Policy
@@ -69,8 +71,9 @@ def training_example(row):
 
 
 def update(net, optimizer, samples):
-    inputs = batch([row[:3] for row in samples])
-    pi = pad_sequence([torch.from_numpy(row[3]) for row in samples], batch_first=True)
+    device = next(net.parameters()).device
+    inputs = batch([row[:3] for row in samples], device)
+    pi = pad_sequence([torch.from_numpy(row[3]) for row in samples], batch_first=True).to(device)
     # PUCT visit counts supervise only the policy. Never invent outcomes from network estimates.
     supervised = [i for i, row in enumerate(samples) if row[4] is not None]
     logits, values = net(*inputs)
@@ -79,8 +82,8 @@ def update(net, optimizer, samples):
     policy = -(pi * logp).sum(1).mean()
     loss = policy
     if supervised:
-        labels = torch.from_numpy(np.stack([samples[i][4] for i in supervised]))
-        values = values[supervised]
+        labels = torch.from_numpy(np.stack([samples[i][4] for i in supervised])).to(device)
+        values = values.index_select(0, torch.tensor(supervised, device=device))
         win = F.binary_cross_entropy_with_logits(values[:, 0], labels[:, 0])
         margin = F.smooth_l1_loss(values[:, 1], labels[:, 1])
         score = F.smooth_l1_loss(values[:, 2], labels[:, 2])
@@ -90,6 +93,66 @@ def update(net, optimizer, samples):
     torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0, error_if_nonfinite=True)
     optimizer.step()
     return loss.item()
+
+
+class Learner:
+    """The shared CPU network and optimizer remain a rollback point until an update phase succeeds."""
+
+    def __init__(self, net, optimizer, request):
+        self.net, self.optimizer = net, optimizer
+        self.device, self.warning = resolve(request)
+        self.rate = None
+
+    def fit(self, batches, notify):
+        if self.device != "cpu":
+            try:
+                return self._fit(batches, notify)
+            except (RuntimeError, NotImplementedError) as exc:
+                self.warning = fallback(self.device, exc)
+                self.device = "cpu"
+        return self._fit(batches, notify)
+
+    def _fit(self, batches, notify):
+        net, optimizer = self.net, self.optimizer
+        if self.device != "cpu":
+            net = copy.deepcopy(net).to(self.device)
+            optimizer = torch.optim.AdamW(net.parameters())
+            # AdamW's CPU step counter must not mutate the original on an aborted attempt.
+            optimizer.load_state_dict(copy.deepcopy(self.optimizer.state_dict()))
+        net.train()
+        losses = []
+        elapsed = 0.0
+        self.rate = None
+        notify(0, None)
+        for examples in batches():
+            started = perf_counter()
+            losses.append(update(net, optimizer, examples))
+            elapsed += perf_counter() - started
+            self.rate = round(len(losses) / elapsed, 2)
+            notify(len(losses), losses[-1])
+        if self.device != "cpu":
+            weights = net.cpu().state_dict()
+            # Loading into the CPU optimizer also moves moment tensors to CPU.
+            self.optimizer.load_state_dict(optimizer.state_dict())
+            self.net.load_state_dict(weights)
+        self.net.eval()
+        return losses
+
+
+def fit_round(learner, pool, extra, size, updates, rng, notify):
+    before = rng.getstate()
+
+    def batches():
+        rng.setstate(before)
+        for index in range(updates):
+            examples = [training_example(row) for row in extra[index::updates]]
+            examples.extend(rng.sample(pool, size - len(examples)))
+            yield examples
+
+    def update_progress(done, loss):
+        notify("update", done, updates, loss=loss, searchSamples=len(extra))
+
+    return learner.fit(batches, update_progress)
 
 
 def save(path, data):
@@ -189,6 +252,11 @@ def _train(args, progress, check_stop):
         best_total = state.get("bestGames", games_at(rows, best_epoch))
         del state
 
+    requested = getattr(args, "device", "auto")
+    inference = getattr(args, "inference_device", None) or "auto"
+    if requested == "cpu" and inference == "auto":
+        inference = "cpu"
+    learner = Learner(net, optimizer, requested)
     policy, best = NeuralPolicy(net), NeuralPolicy(champion)
     policy.margin_weight = best.margin_weight = getattr(args, "margin_weight", 0.0)
     if args.resume:
@@ -201,8 +269,16 @@ def _train(args, progress, check_stop):
         f"parameters={sum(p.numel() for p in net.parameters())} seed={seed} resumedEpoch={epoch} lr={lr}",
         flush=True,
     )
-    with Arena(policy, best, args.workers, check_stop) as arena:
+    with Arena(policy, best, args.workers, check_stop, inference) as arena:
         start_epoch = epoch + 1
+
+        def metrics():
+            return dict(
+                device=learner.device,
+                deviceWarning=learner.warning,
+                updatesPerSecond=learner.rate,
+                **arena.metrics(),
+            )
 
         def notify(stage, done, target, **details):
             if progress:
@@ -212,10 +288,12 @@ def _train(args, progress, check_stop):
                     target=target,
                     epoch=epoch,
                     round=epoch - start_epoch + 1,
+                    **metrics(),
                     **details,
                 )
 
         for epoch in range(start_epoch, start_epoch + args.epochs):
+            learner.rate = None
             rng = random.Random(f"train:{seed}:{epoch}")
             seeds = [rng.randrange(1, 2**30) for _ in range(args.games)]
             decisions = 0
@@ -233,14 +311,8 @@ def _train(args, progress, check_stop):
                 if quota
                 else []
             )
-            losses = []
-            notify("update", 0, updates, searchSamples=len(extra))
-            for index in range(updates):
-                examples = [training_example(row) for row in extra[index::updates]]
-                examples.extend(rng.sample(pool, size - len(examples)))
-                losses.append(update(net, optimizer, examples))
-                notify("update", index + 1, updates, loss=losses[-1], searchSamples=len(extra))
-            net.eval()
+            losses = fit_round(learner, pool, extra, size, updates, rng, notify)
+            arena.sync()
             start = 2**30 + rng.randrange(2**30 - args.eval_games)
             stats = arena.evaluate(
                 range(start, start + args.eval_games), args.simulations, notify if progress else None
@@ -253,6 +325,7 @@ def _train(args, progress, check_stop):
             opponent_epoch = best_epoch
             if stats["champion"]["winRate"] > args.promote:
                 champion.load_state_dict(net.state_dict())
+                arena.sync()
                 best_epoch, best_total = epoch, total
             report = dict(
                 epoch=epoch,
@@ -276,6 +349,7 @@ def _train(args, progress, check_stop):
                 loss=sum(losses) / updates,
                 evalStart=start,
                 best=best_epoch,
+                **metrics(),
                 **stats,
             )
             save(
@@ -319,6 +393,10 @@ def parse_args(argv=None):
         "--preset", choices=["10k"], help="larger training batches for the 10,000-game experiment"
     )
     parser.add_argument("--run", type=Path, default=Path("models/puct-local"))
+    parser.add_argument(
+        "--device", choices=DEVICES, default="auto", help="network updates or standalone evaluation"
+    )
+    parser.add_argument("--inference-device", choices=DEVICES, help="self-play and evaluation inference")
     parser.add_argument("--samples", type=Path, default=DEFAULT_DIR / "samples.sqlite3")
     parser.add_argument(
         "--sample-share",
@@ -393,6 +471,7 @@ def main():
     args = parse_args()
     torch.set_num_threads(1)
     if args.evaluate:
+        inference = args.inference_device or args.device
         opponent = Policy.load(args.opponent) if args.opponent else None
         start = 2**31 + args.seed
         policy = Policy.load(args.evaluate)
@@ -402,7 +481,7 @@ def main():
             check(hasattr(policy, "predict"), "分差对照需要神经网络。")
             control = copy.copy(policy)
             control.margin_weight = 0.0
-            with Arena(policy, control, args.workers) as arena:
+            with Arena(policy, control, args.workers, inference_device=inference) as arena:
                 pairs = list(arena.run("champion", seeds, args.simulations))
             print(
                 json.dumps(
@@ -412,6 +491,7 @@ def main():
                         "simulations": args.simulations,
                         "pairWins": sum(a + b == 2 for a, b, _, _ in pairs),
                         "pairLosses": sum(a + b == 0 for a, b, _, _ in pairs),
+                        **arena.metrics(),
                         **summarize(pairs),
                     }
                 )
@@ -419,8 +499,9 @@ def main():
             return
         if opponent:
             opponent.margin_weight = args.margin_weight
-        with Arena(policy, opponent, args.workers) as arena:
+        with Arena(policy, opponent, args.workers, inference_device=inference) as arena:
             result = arena.evaluate(seeds, args.simulations)
+            result.update(arena.metrics())
         if opponent:
             result["opponent"] = result.pop("champion")
         print(json.dumps(result))

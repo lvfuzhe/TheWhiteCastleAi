@@ -9,12 +9,15 @@ import traceback
 from functools import partial
 from uuid import uuid4
 
+from .devices import DEVICES, available
 from .history import model_version, read_history
 from .state import check
 
 RUN, PAUSE, FINISH, STOP = range(4)
 # CLI flag, default, minimum and maximum for browser submissions.
 PARAMETERS = {
+    "device": ("--device", "auto", None, None),
+    "inferenceDevice": ("--inference-device", "auto", None, None),
     "epochs": ("--epochs", 1, 1, 500),
     "games": ("--games", 8, 1, 10000),
     "simulations": ("--simulations", 8, 1, 4096),
@@ -32,7 +35,9 @@ def validate(settings):
     check(isinstance(settings, dict) and settings.keys() <= PARAMETERS.keys(), "训练参数无效。")
     for key, value in settings.items():
         _, _, low, high = PARAMETERS[key]
-        if key == "lr":
+        if key in ("device", "inferenceDevice"):
+            check(value in DEVICES, "请选择有效的训练或推理设备。")
+        elif key == "lr":
             check(
                 value is None or (type(value) in (int, float) and low < value <= high),
                 "学习率须大于 0 且不超过 0.1。",
@@ -122,6 +127,7 @@ class Training:
             rows = read_history(self.run) if checkpoint and self.monitor is None else []
             last = rows[-1] if rows else {}
             return {
+                "devices": available(),
                 "id": self.job_id,
                 "state": self.state,
                 "active": self.monitor is not None,

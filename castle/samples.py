@@ -3,10 +3,12 @@
 import argparse
 import json
 import random
+import sys
 from pathlib import Path
 
 from .collector import GOALS, collect
 from .dataset import MIN_VISITS, Dataset, restore_state
+from .devices import DEVICES
 from .policy import Policy
 from .search import Search, margin_weight
 from .state import check
@@ -27,13 +29,14 @@ def import_archives(dataset, directory, ids):
     return changes
 
 
-def reanalyze(dataset, model, simulations, limit, weight=0.0):
+def reanalyze(dataset, model, simulations, limit, weight=0.0, device="auto"):
     import torch
 
     torch.set_num_threads(1)
     policy = Policy.load(model)
     policy.margin_weight = margin_weight(weight)
     check(hasattr(policy, "predict"), "重搜需要策略价值网络。")
+    policy.use_device(device)
     check(simulations >= MIN_VISITS and limit > 0, f"重搜次数至少 {MIN_VISITS}，局面数须为正。")
     changes = 0
     for row in list(dataset.records(pending=True, limit=limit)):
@@ -43,6 +46,8 @@ def reanalyze(dataset, model, simulations, limit, weight=0.0):
         if not tree.root.exact:
             tree.visit_policy(simulations, random.Random())
         changes += dataset.add(collect(tree, tree.root, limit=1))
+    if policy.device_warning:
+        print(policy.device_warning, file=sys.stderr)
     return changes
 
 
@@ -57,6 +62,7 @@ def main():
     archives.add_argument("ids", nargs="*", help="archive IDs, default all local searches")
     search = commands.add_parser("reanalyze")
     search.add_argument("--model", required=True, type=Path)
+    search.add_argument("--device", choices=DEVICES, default="auto")
     search.add_argument("--margin-weight", type=margin_weight, default=0.0)
     search.add_argument("--simulations", default=128, type=int)
     search.add_argument("--limit", default=100, type=int)
@@ -71,7 +77,9 @@ def main():
         elif args.command == "archives":
             changes = import_archives(dataset, args.data_dir, args.ids)
         elif args.command == "reanalyze":
-            changes = reanalyze(dataset, args.model, args.simulations, args.limit, args.margin_weight)
+            changes = reanalyze(
+                dataset, args.model, args.simulations, args.limit, args.margin_weight, args.device
+            )
     except (ValueError, KeyError, TypeError, OSError, EOFError, IndexError, AttributeError) as exc:
         parser.error(str(exc))
     print(json.dumps({"changed": changes, **dataset.stats()}))

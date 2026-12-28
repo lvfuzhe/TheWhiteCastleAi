@@ -1,4 +1,5 @@
 import { element } from './ui.js';
+import { performanceText } from './devices.js';
 import { initTraining } from './training-controls.js';
 
 const byId = id => document.getElementById(id);
@@ -95,7 +96,7 @@ function render() {
   const index = selector.selectedIndex;
   const row = rows[index];
   byId('training-config').textContent = '累计 ' + count(row.totalGames) + ' 局 · 每步 ' + row.simulations +
-    ' 次搜索 · 学习率 ' + (row.lr ?? '—');
+    ' 次搜索 · 学习率 ' + (row.lr ?? '—') + (row.device ? ' · ' + performanceText(row) : '');
   byId('training-charts').replaceChildren(...plots.map(spec => plot(spec, index)));
   const stats = row.baseline;
   const opponent = row.opponentEpoch ?? rows[index - 1]?.best ?? 0;

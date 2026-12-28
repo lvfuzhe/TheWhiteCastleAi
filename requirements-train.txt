@@ -1,3 +1,3 @@
-# CPU training on Python 3.12. The server itself has no third-party dependencies.
+# Neural training and inference on Python 3.12. Accelerator support depends on the PyTorch build.
 torch>=2.2,<3
 numpy>=1.26,<3

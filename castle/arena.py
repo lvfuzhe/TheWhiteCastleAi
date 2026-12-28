@@ -1,15 +1,19 @@
 """Reproducible CPU actors for search self-play and paired matches."""
 
+import copy
 import math
 import multiprocessing
 import random
 from collections import deque
 from concurrent.futures import ProcessPoolExecutor
 from itertools import islice
+from time import perf_counter
 
 import numpy as np
 import torch
 
+from .devices import resolve as resolve_device
+from .inference import Batcher, RemotePolicy
 from .neural import MARGIN_SCALE, SCORE_SCALE, observe
 from .policy import BASELINE
 from .rules import random_result, resolve, step
@@ -111,9 +115,17 @@ def summarize(pairs):
     }
 
 
-def _initialize(players, check_stop):
+def _initialize(players, check_stop, endpoints):
     global _players
     torch.set_num_threads(1)
+    if endpoints:
+        counter, clients = endpoints
+        with counter.get_lock():
+            channel = clients[counter.value]
+            counter.value += 1
+        for player in players:
+            if isinstance(player, RemotePolicy):
+                player.channel = channel
     _players = (players, check_stop)
 
 
@@ -125,28 +137,67 @@ def _run(job, players, check_stop):
     return pair(policy, BASELINE if mode == "baseline" else champion, seed, simulations, check_stop)
 
 
+def _measured(job, players, check_stop):
+    def count():
+        return sum(getattr(p, "predictions", 0) for p in players)
+
+    before = count()
+    result = _run(job, players, check_stop)
+    return result, count() - before
+
+
 def _worker(job):
-    return _run(job, *_players)
+    return _measured(job, *_players)
 
 
 class Arena:
     """Share CPU parameters between rounds. Update only after all results have returned."""
 
-    def __init__(self, policy, champion, workers, check_stop=None):
+    def __init__(self, policy, champion, workers, check_stop=None, inference_device="cpu"):
         self.check_stop = check_stop
         self.players = policy, champion
         self.workers = workers
-        self.pool = None
+        self.pool = self.batcher = None
+        self.predictions = 0
+        self.seconds = 0.0
+        ctx = multiprocessing.get_context("spawn")
+        device, self.warning = resolve_device(inference_device, inference=True, workers=workers)
+        if device != "cpu":
+            self.players = tuple(
+                copy.copy(p).use_device(device) if hasattr(p, "net") else p for p in self.players
+            )
         if workers > 1:
-            for player in self.players:
+            actors, endpoints = self.players, None
+            if any(getattr(p, "device", "cpu") != "cpu" for p in self.players):
+                self.batcher = Batcher(self.players, workers, ctx)
+                actors, endpoints = self.batcher.actors, self.batcher.endpoints
+            for player in actors:
                 if hasattr(player, "net"):
                     player.net.share_memory()
             self.pool = ProcessPoolExecutor(
                 workers,
-                mp_context=multiprocessing.get_context("spawn"),
+                mp_context=ctx,
                 initializer=_initialize,
-                initargs=(self.players, self.check_stop),
+                initargs=(actors, self.check_stop, endpoints),
             )
+
+    def sync(self):
+        # Every result from the preceding phase has already returned.
+        for player in self.players:
+            if hasattr(player, "net"):
+                player.sync()
+
+    def metrics(self):
+        nets = [p for p in self.players if hasattr(p, "net")]
+        return {
+            "inferenceDevice": "+".join(sorted({p.device for p in nets})) or "cpu",
+            "inferenceWarning": self.warning
+            or next((p.device_warning for p in nets if p.device_warning), None),
+            "inferencesPerSecond": round(self.predictions / self.seconds, 2) if self.seconds else None,
+            "inferenceBatch": round(self.batcher.observations / self.batcher.batches, 2)
+            if self.batcher and self.batcher.batches
+            else 1,
+        }
 
     def __enter__(self):
         return self
@@ -154,28 +205,40 @@ class Arena:
     def __exit__(self, *exc):
         if self.pool:
             self.pool.shutdown(cancel_futures=True)
+        if self.batcher:
+            self.batcher.close()
 
     def run(self, mode, seeds, simulations, progress=None):
         # Keep at most one job per worker in flight. Pausing must not queue a whole epoch.
         jobs = iter((mode, seed, simulations) for seed in seeds)
         if progress:
             progress(mode, 0, len(seeds))
-        if not self.pool:
-            for i, job in enumerate(jobs, 1):
-                yield _run(job, self.players, self.check_stop)
-                if progress:
-                    progress(mode, i, len(seeds))
-            return
-        pending = deque(self.pool.submit(_worker, job) for job in islice(jobs, self.workers))
+        start = perf_counter()
         done = 0
-        while pending:
-            yield pending.popleft().result()
+        pending = deque()
+        if self.pool:
+            pending.extend(self.pool.submit(_worker, job) for job in islice(jobs, self.workers))
+        while True:
+            if self.pool:
+                if not pending:
+                    break
+                result, count = pending.popleft().result()
+            else:
+                job = next(jobs, None)
+                if job is None:
+                    break
+                result, count = _measured(job, self.players, self.check_stop)
+            self.predictions += count
+            self.seconds += perf_counter() - start
+            yield result
             done += 1
             if progress:
                 progress(mode, done, len(seeds))
-            job = next(jobs, None)
-            if job is not None:
-                pending.append(self.pool.submit(_worker, job))
+            start = perf_counter()
+            if self.pool:
+                job = next(jobs, None)
+                if job is not None:
+                    pending.append(self.pool.submit(_worker, job))
 
     def evaluate(self, seeds, simulations, progress=None):
         modes = ("baseline", "champion") if self.players[1] else ("baseline",)
