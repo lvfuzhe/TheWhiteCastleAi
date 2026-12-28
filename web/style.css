@@ -335,6 +335,7 @@ fieldset { border: 0; margin: 0; padding: 0; min-inline-size: 0; }
 #job-progress::-webkit-progress-bar { background: #535947; }
 #job-progress::-webkit-progress-value { background: var(--gold); }
 #job-progress::-moz-progress-bar { background: var(--gold); }
+#job-settings label + label { margin-top: 8px; }
 #job-settings label { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 12px; }
 .job-actions { display: flex; flex-wrap: wrap; gap: 7px; }
 #training-panel #job-budget { color: #355842; padding: 8px 10px; background: #edf1e6; border-radius: 5px; margin: 11px 0; }

@@ -293,17 +293,21 @@ def _train(args, progress, check_stop):
                     **details,
                 )
 
+        remaining = getattr(args, "target_games", None) or args.games * args.epochs
         for epoch in range(start_epoch, start_epoch + args.epochs):
             learner.rate = None
             rng = random.Random(f"train:{seed}:{epoch}")
-            seeds = [rng.randrange(1, 2**30) for _ in range(args.games)]
+            games = min(args.games, remaining)
+            remaining -= games
+            seeds = [rng.randrange(1, 2**30) for _ in range(games)]
             decisions = 0
             for game in arena.run("play", seeds, args.simulations, notify if progress else None):
                 decisions += len(game)
                 replay.extend(game)
             net.train()
             pool = list(replay)
-            updates = args.updates or math.ceil(decisions / args.batch_size)
+            ratio = 1.5 if getattr(args, "preset", None) == "10k" else 1.0
+            updates = args.updates or math.ceil(decisions * ratio / args.batch_size)
             size = min(args.batch_size, len(pool))
             quota = min(size - 1, int(size * share))
             # At most once per position per epoch, even when very few user games are available.
@@ -320,7 +324,7 @@ def _train(args, progress, check_stop):
             )
             notify("save", 0, 1)
             if total is not None:
-                total += args.games
+                total += games
             if epoch == 1:
                 archive(args.run, export(best, 0, 0))
             opponent_epoch = best_epoch
@@ -330,7 +334,7 @@ def _train(args, progress, check_stop):
                 best_epoch, best_total = epoch, total
             report = dict(
                 epoch=epoch,
-                games=args.games,
+                games=games,
                 totalGames=total,
                 opponentEpoch=opponent_epoch,
                 lr=lr,
@@ -422,7 +426,11 @@ def parse_args(argv=None):
     parser.add_argument("--opponent", type=Path, help="also evaluate against this exported model")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--games", type=int)
-    parser.add_argument("--epochs", type=int, default=1)
+    duration = parser.add_mutually_exclusive_group()
+    duration.add_argument("--epochs", type=int, default=1)
+    duration.add_argument(
+        "--target-games", type=int, help="additional self-play games, including a partial final round"
+    )
     parser.add_argument("--workers", type=int)
     parser.add_argument("--simulations", type=int, help="per decision, 0 for policy-only evaluation")
     parser.add_argument("--eval-games", type=int, help="paired seeds per opponent")
@@ -438,6 +446,10 @@ def parse_args(argv=None):
     for key, value in defaults.items():
         if getattr(args, key) is None:
             setattr(args, key, value)
+    if args.target_games is not None:
+        if args.target_games < 1 or args.games < 1 or args.evaluate:
+            parser.error("--target-games 仅用于训练，目标和每轮局数须为正数。")
+        args.epochs = (args.target_games + args.games - 1) // args.games
     if args.compare_margin and (
         not args.evaluate or args.opponent or not args.margin_weight or not args.simulations
     ):

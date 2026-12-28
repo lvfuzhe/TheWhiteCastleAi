@@ -58,6 +58,7 @@ class TrainingWebTests(unittest.TestCase):
         self.assertEqual(job["settings"]["samplePercent"], 20)
         for settings in (
             {"epochs": 0},
+            {"targetGames": 0},
             {"games": 1.5},
             {"workers": True},
             {"lr": float("nan")},
@@ -73,6 +74,24 @@ class TrainingWebTests(unittest.TestCase):
         self.assertFalse(self.run.exists())
         with self.assertRaises(ValueError):
             Workspace(self.root, BUNDLED, training_dir=BUNDLED.parent)
+
+    @unittest.skipUnless(TRAINING, "需要 PyTorch")
+    def test_partial_round_and_dynamic_updates(self):
+        settings = {
+            "games": 2,
+            "targetGames": 3,
+            "workers": 1,
+            "simulations": 1,
+            "evalGames": 1,
+            "batchSize": 32,
+        }
+        job = self.api("training/start", {"resume": False, "settings": settings})
+        self.assertEqual(job["settings"]["epochs"], 2)
+        self.assertEqual(self.wait("completed")["totalGames"], 3)
+        rows = self.api("training")["rows"]
+        self.assertEqual([r["games"] for r in rows], [2, 1])
+        for row in rows:
+            self.assertEqual(row["updates"], (3 * row["decisions"] + 63) // 64)
 
     @unittest.skipUnless(TRAINING, "需要 PyTorch")
     def test_pause_finish_resume_and_stop(self):
@@ -132,8 +151,8 @@ class TrainingWebTests(unittest.TestCase):
         reopened = Workspace(self.root, self.run / "best.json")
         status = reopened.handle("training/status")
         self.assertTrue(status["checkpoint"])
-        self.assertEqual(status["settings"]["games"], 200)
-        self.assertEqual(status["settings"]["updates"], 128)
+        self.assertEqual(status["settings"]["games"], 500)
+        self.assertEqual(status["settings"]["updates"], 0)
         self.assertEqual(status["settings"]["batchSize"], 256)
         self.assertEqual(status["settings"]["capacity"], 65536)
-        self.assertEqual(status["settings"]["epochs"], 1)
+        self.assertEqual(status["settings"]["epochs"], 20)

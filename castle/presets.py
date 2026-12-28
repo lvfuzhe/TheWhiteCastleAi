@@ -11,12 +11,12 @@ SMALL = {
     "lr": None,
 }
 TEN_K = {
-    "games": 200,
+    "games": 500,
     "workers": 4,
     "simulations": 32,
     "eval_games": 64,
     "capacity": 65536,
     "batch_size": 256,
-    "updates": 128,
+    "updates": 0,
     "lr": 0.0001,
 }

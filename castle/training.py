@@ -19,7 +19,8 @@ RUN, PAUSE, FINISH, STOP = range(4)
 PARAMETERS = {
     "device": ("--device", "auto", None, None),
     "inferenceDevice": ("--inference-device", "auto", None, None),
-    "epochs": ("--epochs", 1, 1, 500),
+    "epochs": ("--epochs", 20, 1, 500),
+    "targetGames": ("--target-games", 10000, 1, 1000000),
     "games": ("--games", TEN_K["games"], 1, 10000),
     "simulations": ("--simulations", TEN_K["simulations"], 1, 4096),
     "workers": ("--workers", TEN_K["workers"], 1, 32),
@@ -143,11 +144,17 @@ class Training:
             check(data.get("resume") is current["checkpoint"], "检查点已变化，请刷新后重试。")
             validate(data["settings"])
             settings = self.defaults() | data["settings"]
-            validate(settings)
-            argv = ["--run", str(self.run), "--samples", str(self.samples)]
+            check(not {"epochs", "targetGames"} <= data["settings"].keys(), "轮数与追加局数只能指定一项。")
+            if "targetGames" in data["settings"]:
+                settings["epochs"] = (settings["targetGames"] - 1) // settings["games"] + 1
+            else:
+                # Clients without a goal retain their original one-round default.
+                settings["epochs"] = data["settings"].get("epochs", 1)
+                settings["targetGames"] = settings["games"] * settings["epochs"]
+            argv = ["--preset", "10k", "--run", str(self.run), "--samples", str(self.samples)]
             argv += ["--resume"] if data["resume"] else ["--initial-model", str(self.initial)]
             for key, value in settings.items():
-                if value is not None:
+                if key != "epochs" and value is not None:
                     argv.extend([PARAMETERS[key][0], str(value / 100 if key == "samplePercent" else value)])
             ctx = multiprocessing.get_context("spawn")
             receiver, sender = ctx.Pipe(duplex=False)

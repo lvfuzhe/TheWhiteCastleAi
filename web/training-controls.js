@@ -25,7 +25,7 @@ export function initTraining(refreshHistory) {
   const panel = byId('training-panel');
   const form = byId('training-form');
   const fields = byId('job-settings');
-  const games = form.elements.games;
+  const games = form.elements.games, target = form.elements.targetGames;
   const start = byId('job-start'), pause = byId('job-pause');
   const finish = byId('job-finish'), stop = byId('job-stop');
   const progress = byId('job-progress');
@@ -39,9 +39,12 @@ export function initTraining(refreshHistory) {
   }
 
   function budget() {
-    const text = games.value && games.validity.valid
-      ? '本轮自博弈 ' + count(games.valueAsNumber) + ' 局'
-      : '请填写 1 到 10,000 之间的整数';
+    const total = target.valueAsNumber, size = games.valueAsNumber;
+    const rounds = Math.ceil(total / size);
+    const text = total && size && games.validity.valid && target.validity.valid
+      ? '共 ' + count(rounds) + ' 轮 · 末轮 ' + count(total % size || size) + ' 局 · 另评测 ' +
+        count(rounds * 4 * job.settings.evalGames) + ' 局'
+      : '请填写有效的追加总局数和每轮局数';
     byId('job-budget').textContent = text + (usable == null ? '' : ' · 可用手动样本 ' + count(usable) + ' 个');
   }
 
@@ -63,13 +66,18 @@ export function initTraining(refreshHistory) {
 
   function render(next) {
     // Polls must not overwrite a new configuration being edited after a run.
-    if (!job || job.id !== next.id || (next.active && !job.active)) {
-      games.value = next.settings.games;
-      budget();
-    }
+    const reset = !job || job.id !== next.id || (next.active && !job.active);
+    const stopped = !next.active && ['stopped', 'failed'].includes(next.state) && (reset || job.active);
     const saved = job?.active && (!next.active || (next.progress?.round ?? 0) > (job.progress?.round ?? 1));
     job = next;
     const p = job.progress;
+    if (reset || stopped) {
+      games.value = job.settings.games;
+      const savedRounds = stopped && p ? p.round - (p.stage === 'saved' ? 0 : 1) : 0;
+      const remaining = job.settings.targetGames - savedRounds * job.settings.games;
+      target.value = remaining > 0 ? remaining : job.settings.targetGames;
+      budget();
+    }
     const hardware = job.devices.map(name => name.toUpperCase()).join(' / ') || '未检测到 PyTorch';
     byId('job-performance').textContent = p ? performanceText(p)
       : '可用设备 ' + hardware + ' · 自动训练优先使用 ' + (job.devices[0]?.toUpperCase() ?? '—');
@@ -108,7 +116,7 @@ export function initTraining(refreshHistory) {
       completed: '本次训练已保存。可在右侧选择最新或晋级模型，载入后用于搜索。'
     };
     byId('job-hint').textContent = hints[job.state] ??
-      '使用 10k 预设，每次运行一轮，自动混入手动样本，评测后保存。';
+      '每轮按新增决策数动态更新，评测后保存。达到追加局数后自动停止。';
     showError(job.error || job.unavailable);
     controls();
     if (saved) {
@@ -166,7 +174,7 @@ export function initTraining(refreshHistory) {
   form.addEventListener('submit', event => {
     event.preventDefault();
     if (!job || job.active || start.disabled) return;
-    send('start', { resume: job.checkpoint, settings: { games: games.valueAsNumber } });
+    send('start', { resume: job.checkpoint, settings: { games: games.valueAsNumber, targetGames: target.valueAsNumber } });
   });
   pause.addEventListener('click', () => send(job.state === 'paused' ? 'resume' : 'pause'));
   finish.addEventListener('click', () => send('finish'));
