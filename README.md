@@ -2,47 +2,73 @@
 
 本机网页使用 Python 运行。规则、局面编辑、搜索、残局求解和模型推理共用 `castle/` 中的双人基础版规则。前端与版图资源位于 `web/`，可独立于原 Unity 工程运行。
 
-## 启动网页
+## 首次克隆与启动
 
-新搜索使用策略价值网络，需要 Python 3.12、PyTorch 和神经网络权重。首次使用可按下文「神经网络训练与搜索」创建环境并训练，或从训练电脑复制模型目录。网页默认加载 `models/puct/best.json`，该文件不存在时尝试 `models/puct-demo/best.json`。也可用 `--model` 指定其他神经网络文件。缺少模型时仍可编辑盘面、管理样本和读取兼容存档。
+**仓库已包含晋级模型 [`models/puct/best.json`](models/puct/best.json)。** 克隆后安装依赖即可搜索，无需另行下载模型、复制训练目录或运行自博弈。随仓库发布的是第 5 代策略价值网络，累计训练 196 局。第 14 代是最新候选，未通过晋级评测。
 
-已有训练环境时，在项目根目录运行 `.env312/bin/python -m castle`。Windows PowerShell 示例见下。
+### 1. 安装工具并克隆仓库
+
+安装 Git 和 64 位 Python 3.12，准备一个浏览器。项目使用 CPU 运行，无需安装 CUDA、Node.js 或 Unity。已克隆的用户可进入包含 `requirements-train.txt` 的项目根目录，从第 2 步开始。
+
+```sh
+git clone https://github.com/lvfuzhe/TheWhiteCastleAi.git
+cd TheWhiteCastleAi
+```
+
+### 2. 安装依赖并启动
+
+按系统选择一组命令。前四条命令检查 Python 版本、创建虚拟环境、安装 PyTorch 和 NumPy 并输出版本号。最后一条命令启动网页服务。所有命令都在项目根目录执行，无需手动激活虚拟环境。
+
+**Windows PowerShell**
 
 ```powershell
-Set-Location C:\ai\TheWhiteCastleAi
+py -3.12 --version
+py -3.12 -m venv .env312
+.\.env312\Scripts\python.exe -m pip install -r requirements-train.txt
+.\.env312\Scripts\python.exe -c "import torch, numpy; print(torch.__version__, numpy.__version__)"
 .\.env312\Scripts\python.exe -m castle
 ```
 
-打开 [http://127.0.0.1:5077](http://127.0.0.1:5077)。在终端按 Ctrl+C 停止。端口已占用时可追加 `--port 5078`。服务只监听 IPv4 回环地址，多个浏览器标签共享同一局面和搜索树。
+**macOS / Linux**
+
+```sh
+python3.12 --version
+python3.12 -m venv .env312
+.env312/bin/python -m pip install -r requirements-train.txt
+.env312/bin/python -c "import torch, numpy; print(torch.__version__, numpy.__version__)"
+.env312/bin/python -m castle
+```
+
+若系统使用 `python` 或 `python3`，先用 `--version` 确认版本为 3.12，再用它替换前两条命令中的 `py -3.12` 或 `python3.12`。
+
+### 3. 验证搜索
+
+打开 [http://127.0.0.1:5077](http://127.0.0.1:5077)。首次克隆后，右侧「当前权重」应显示「第 5 代 · 训练 196 局」。点击「开始搜索」，确认「累计搜索样本」增加，再点击「停止」。服务只监听本机，多个浏览器标签共享同一局面和搜索树。
+
+在终端按 Ctrl+C 退出服务。**以后启动只需运行第 2 步对应系统的最后一条命令。** 端口已占用时可在命令末尾追加 `--port 5078`，打开终端输出的新地址。
+
+已有本地训练记录时，服务按顺序查找 `models/puct-local/best.json`、`models/puct-demo/best.json`、`models/puct/best.json`，使用第一个存在的文件。要固定使用仓库模型，在启动命令末尾追加 `--model models/puct/best.json`。
+
+## 使用网页
 
 1. 选择开局选牌或第 1–18 手，输入种子后生成示例。可点选版图组件，在「编辑局面」中调整卡牌、资源、骰点、家族成员和园丁结算阶段。预览不会改动搜索树，应用修改后重新建树。
 2. 双方都以胜率为目标。默认按「AI 推荐」排列动作，也可按访问占比、平均分差或最佳应手胜率查看。切换排序只影响显示。
 3. 点击「开始搜索」进行连续模拟，点击「停止」后可深入分支、关闭动作、筛选落点和指定轮末骰点。「均衡采样」默认给每个开启的动作追加 8 次采样。可手动调整，载入存档时沿用保存的数值。大样本量在 CPU 下可能耗时很长，长时间搜索时请关注内存用量。
 4. 「局面存档」保存当前节点或有效的编辑结果。「搜索存档」在至少一次搜索采样后可用，会记录路径、统计、筛选、策略、分差探索系数、模型权重和随机数状态。重新载入后可以继续采样，旧搜索存档沿用原目标和模拟设置。
 
-## 神经网络训练与搜索
+## 神经网络训练与评测（可选）
 
-推荐通过 `castle.selfplay` 训练。使用 Python 3.12 和 CPU 版 PyTorch。在项目根目录中创建环境并激活，已有环境可跳过创建。
+日常使用网页可跳过本节。下文中的 `python` 表示第 2 步创建的虚拟环境解释器。Windows PowerShell 可将其替换为 `.\.env312\Scripts\python.exe`，macOS / Linux 可替换为 `.env312/bin/python`。
 
-```sh
-# macOS / Linux
-python3 -m venv .env312
-source .env312/bin/activate
-python -m pip install -r requirements-train.txt
-```
-
-Windows PowerShell 用 `py -3.12 -m venv .env312` 和 `.\.env312\Scripts\Activate.ps1`，激活后的命令相同。
+仓库只发布神经网络推理所需的 `best.json`。本地训练默认写入 `models/puct-local/`，与仓库模型分开。已有训练目录可继续通过 `--run` 指定。续训需要该目录中的 `checkpoint.pt`，独立评测只需 JSON 模型文件。
 
 ```sh
-# 在空目录中训练两轮，每轮 8 局，每个非强制决策最多搜索 8 次
-python -m castle.selfplay --run models/puct --workers 2 --games 8 --epochs 2 --simulations 8 --eval-games 4
-# 再训练两轮
-python -m castle.selfplay --run models/puct --resume --workers 2 --games 8 --epochs 2 --simulations 8 --eval-games 4
-# 独立评测，使用相同开局比较有无搜索。可另加 --opponent models/puct/best.json
-python -m castle.selfplay --evaluate models/puct/latest.json --simulations 0 --eval-games 32 --seed 1234
-python -m castle.selfplay --evaluate models/puct/latest.json --simulations 8 --eval-games 32 --seed 1234
-# 打开网页，自动载入晋级模型
-python -m castle --model models/puct/best.json
+# 独立评测仓库模型，使用相同开局比较有无搜索
+python -m castle.selfplay --evaluate models/puct/best.json --simulations 0 --eval-games 32 --seed 1234
+python -m castle.selfplay --evaluate models/puct/best.json --simulations 8 --eval-games 32 --seed 1234
+
+# 仅在已有本地训练检查点时使用，按实际路径指定训练目录
+python -m castle.selfplay --run models/puct-local --resume --workers 2 --games 8 --epochs 2 --simulations 8 --eval-games 4
 ```
 
 ### 一轮训练做什么
@@ -70,14 +96,14 @@ python -m castle --model models/puct/best.json
 同一模型可通过 `--compare-margin` 对阵系数为 0 的自身，双方共享开局、权重和搜索预算，每组交换座位。此命令仅评测，不改写训练目录。
 
 ```sh
-python -m castle.selfplay --evaluate models/puct-demo/best.json --margin-weight 0.005 --compare-margin --eval-games 64 --simulations 32 --seed 20261228 --workers 4
+python -m castle.selfplay --evaluate models/puct/best.json --margin-weight 0.005 --compare-margin --eval-games 64 --simulations 32 --seed 20261228 --workers 4
 ```
 
 本机第 5 代晋级模型在这 64 组对照中，开启奖励的一方 68 胜 60 负，平均分差 +0.023，胜率 53.1%，保守 95% 区间为 36.1%–70.1%。其中 5 组双胜，1 组双负，58 组各胜一局。该结果尚无法确认胜率提高，保留默认系数 0。
 
 ### 查看训练趋势
 
-左侧「训练趋势」读取同一训练目录的日志，可点击曲线或选择代数查看当轮数据。页面在该面板可见时每 30 秒刷新，也可手动刷新。旧版日志按每轮实际自博弈局数累计，缺少的诊断数据留空。
+仓库模型附带代数和训练局数，完整训练日志保留在训练电脑上。左侧「训练趋势」从当前模型所在目录读取 `metrics.jsonl`，可点击曲线或选择代数查看当轮数据。页面在该面板可见时每 30 秒刷新，也可手动刷新。旧版日志按每轮实际自博弈局数累计，缺少的诊断数据留空。
 
 右侧「当前权重」显示搜索树实际载入的代数和训练局数。例如晋级模型可能来自第 5 代，累计训练 196 局，而目录最新一代已训练 1,096 局。可选择同一训练目录中的晋级、最新或历史模型，点击「载入模型」。页面可见时每 20 秒检查权重变化，当前模型更新后会提示「重新载入」。刷新趋势和检测更新都会保留原搜索树。切换或重新载入会保留根盘面，清空搜索统计、路径和分支设置，操作前请保存需要保留的搜索。
 
@@ -90,7 +116,7 @@ python -m castle.selfplay --evaluate models/puct-demo/best.json --margin-weight 
 
 可选的 `--preset 10k` 采用 4 个进程，每轮 200 局，每步 32 次搜索，回放池 65,536 个决策，批大小 256，每轮 128 次更新，学习率 0.0001，每个对手评测 64 组换座共 128 局。显式命令行参数优先于预设。预设会覆盖存档学习率，且只运行 `--epochs` 指定的轮数，默认一轮。
 
-从 1,096 局出发，以下命令仅运行第一阶段，追加 1,000 局。后续两阶段分别使用 `--epochs 15` 和 `--epochs 25`，可在每阶段结束后用相同独立种子对比历史模型。
+若本地已有训练至 1,096 局的 `models/puct-demo/checkpoint.pt`，以下命令仅运行第一阶段，追加 1,000 局。后续两阶段分别使用 `--epochs 15` 和 `--epochs 25`，可在每阶段结束后用相同独立种子对比历史模型。
 
 ```sh
 python -m castle.selfplay --run models/puct-demo --resume --preset 10k --epochs 5
@@ -100,7 +126,7 @@ python -m castle.selfplay --run models/puct-demo --resume --preset 10k --epochs 
 
 网页的「样本库」默认开启本机采集。开启后，正常搜索结束时自动保存，每约 2,048 次搜索还会保存一次进度。每次优先提取当前决策和搜索树中访问较多的子节点，最多 24 个。完整求解的残局也可在浏览局面时采集。暂停开关保存在数据目录，重启后仍生效。采集记录当前树的累计统计，恢复采集后若需排除暂停期间的访问，请先新建搜索树。
 
-要获得可直接训练的策略样本，使用训练环境启动 `python -m castle --model models/puct-demo/best.json`，导入或编辑局面后点击「开始搜索」，搜索充分后停止。工具不会在浏览盘面时自动更新模型参数或联网传输样本。
+要获得可直接训练的策略样本，按上文步骤启动网页，导入或编辑局面后点击「开始搜索」，搜索充分后停止。工具不会在浏览盘面时自动更新模型参数或联网传输样本。
 
 | 分类 | 采集条件与用途 |
 |---|---|
@@ -131,7 +157,7 @@ python -m castle.samples merge pc-a.jsonl.gz pc-b.jsonl.gz
 使用训练环境运行以下命令。重搜只处理待重搜的公开盘面，每个盘面重新建树，清除原来的动作限制或指定路径，按公开分布采样。默认每局面 128 次搜索，最少 64 次。第 17–18 手先尝试限时精确求解。
 
 ```sh
-python -m castle.samples reanalyze --model models/puct-demo/best.json --simulations 128 --limit 100
+python -m castle.samples reanalyze --model models/puct/best.json --simulations 128 --limit 100
 ```
 
 `castle.selfplay` 每轮更新前读取默认样本库，可用 `--samples 路径/samples.sqlite3` 指定其他库。默认 `--sample-share 0.2`，每批至多 20% 使用合格的搜索样本，每个局面每轮最多一次，剩余名额使用自博弈回放。设为 `0` 可关闭混合。搜索局面不计入自博弈局数。训练趋势和 `metrics.jsonl` 中的 `searchSamples`、`exactSamples` 分别显示实际混入的局面数以及其中的精确解数。正式评测的保留局面应与训练样本分开管理。

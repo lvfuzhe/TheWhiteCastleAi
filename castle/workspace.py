@@ -18,9 +18,12 @@ from .tree import goals, options
 
 
 def default_model():
-    best = MODEL.parent / "puct" / "best.json"
-    demo = MODEL.parent / "puct-demo" / "best.json"
-    return demo if not best.is_file() and demo.is_file() else best
+    # Keep local training runs and their history available after installing the bundled model.
+    for name in ("puct-local", "puct-demo"):
+        local = MODEL.parent / name / "best.json"
+        if local.is_file():
+            return local
+    return MODEL.parent / "puct" / "best.json"
 
 
 def request_policy(data):

@@ -6,16 +6,17 @@ import tempfile
 import unittest
 from argparse import Namespace
 from pathlib import Path
+from unittest.mock import patch
 
 from castle.catalog import ANY, Effect
 from castle.encoding import ACTION_SIZE, BOARD_SIZE, board, candidates, tasks
 from castle.history import games_at, model_info, read_history
-from castle.policy import Policy
+from castle.policy import MODEL, Policy
 from castle.rules import generate
 from castle.search import Search, exploration_value, margin_weight
 from castle.state import ROUND_END, new_game
 from castle.tree import Value, decision_moves
-from castle.workspace import Workspace
+from castle.workspace import Workspace, default_model
 
 TRAINING = importlib.util.find_spec("torch") and importlib.util.find_spec("numpy")
 if TRAINING:
@@ -29,6 +30,16 @@ WIN = ("win-rate", "win-rate")
 
 
 class EncodingTests(unittest.TestCase):
+    def test_bundled_and_local_model_selection(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with patch("castle.workspace.MODEL", root / "duel.json"):
+                for name in ("puct", "puct-demo", "puct-local"):
+                    best = root / name / "best.json"
+                    best.parent.mkdir()
+                    best.touch()
+                    self.assertEqual(default_model(), best)
+
     def test_margin_bonus_is_bounded_and_actor_relative(self):
         v = Value(65, 35, 0.4)
         self.assertEqual(exploration_value(v, True, 0), v.win)
@@ -165,6 +176,17 @@ class NeuralTests(unittest.TestCase):
         self.assertEqual(tree.ranking(root), [c, b, a])
         self.assertEqual(a.value.win, 0.6)
 
+    def test_bundled_network_works_without_a_training_directory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            model = MODEL.parent / "puct" / "best.json"
+            ws = Workspace(directory, model)
+            root = ws.handle("tree", {"revision": 0})
+            self.assertTrue(root["puct"])
+            self.assertGreater(root["modelInfo"]["epoch"], 0)
+            self.assertGreater(root["modelInfo"]["totalGames"], 0)
+            ws.tree.visit_policy(2, random.Random(42))
+            self.assertEqual(ws.tree.root.stats.n, 2)
+
     def test_browser_model_versions_and_explicit_reload(self):
         with tempfile.TemporaryDirectory() as directory:
             run = Path(directory)
@@ -272,6 +294,7 @@ class NeuralTests(unittest.TestCase):
 
     def test_training_preset_is_opt_in(self):
         small = parse_args(["--resume"])
+        self.assertEqual(small.run, Path("models/puct-local"))
         self.assertIsNone(small.lr)
         self.assertEqual(small.margin_weight, 0.0)
         comparison = parse_args(["--evaluate", "best.json", "--margin-weight", "0.005", "--compare-margin"])

@@ -6,5 +6,8 @@ __pycache__/
 UserSettings/
 models/*
 !models/duel.json
+!models/puct/
+models/puct/*
+!models/puct/best.json
 .pytest_cache/
 .ruff_cache/

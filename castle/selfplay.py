@@ -261,7 +261,7 @@ def parse_args(argv=None):
     parser.add_argument(
         "--preset", choices=["10k"], help="larger training batches for the 10,000-game experiment"
     )
-    parser.add_argument("--run", type=Path, default=Path("models/puct"))
+    parser.add_argument("--run", type=Path, default=Path("models/puct-local"))
     parser.add_argument("--samples", type=Path, default=DEFAULT_DIR / "samples.sqlite3")
     parser.add_argument(
         "--sample-share",
