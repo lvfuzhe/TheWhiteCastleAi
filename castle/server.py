@@ -14,8 +14,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from .bga import Login
-from .policy import MODEL
 from .samples import import_archives
+from .search import margin_weight
 from .storage import DEFAULT_DIR
 from .workspace import Workspace
 
@@ -44,6 +44,7 @@ POST = {
     "samples/merge",
     "samples/archives",
     "setup",
+    "policy/select",
     "position",
     "position/stage",
     "configurations",
@@ -235,9 +236,9 @@ class Handler(BaseHTTPRequestHandler):
     do_POST = do_GET
 
 
-def create_server(port=5077, directory=DEFAULT_DIR, model=MODEL):
+def create_server(port=5077, directory=DEFAULT_DIR, model=None, weight=0.0):
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    server.workspace = Workspace(directory, model)
+    server.workspace = Workspace(directory, model, weight)
     server.login = Login()
     return server
 
@@ -246,9 +247,10 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--port", type=int, default=5077)
     cli.add_argument("--data-dir", type=Path, default=DEFAULT_DIR)
-    cli.add_argument("--model", type=Path, default=MODEL)
+    cli.add_argument("--model", type=Path, help="initial neural export (defaults to best.json)")
+    cli.add_argument("--margin-weight", type=margin_weight, default=0.0)
     args = cli.parse_args()
-    with create_server(args.port, args.data_dir, args.model) as server:
+    with create_server(args.port, args.data_dir, args.model, args.margin_weight) as server:
         print(f"http://127.0.0.1:{server.server_port}", flush=True)
         try:
             server.serve_forever()

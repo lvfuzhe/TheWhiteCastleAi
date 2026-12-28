@@ -166,6 +166,7 @@ def describe(tree, node, trail, opts, revision, pending=False):
         packages = [e.id for e in ranked[:3]] if s.placement and tree.hierarchy(node, opts) else []
         recommendation = {
             "leader": node.best.id,
+            "order": [node.best.id, *(edge.id for edge in ranked if edge is not node.best)],
             "trusted": trusted,
             "packages": (packages + [None] * 3)[:3],
         }
@@ -180,6 +181,7 @@ def describe(tree, node, trail, opts, revision, pending=False):
     )
     view.update(
         puct=tree.puct,
+        marginWeight=tree.margin_weight,
         modelInfo=getattr(tree.policy, "info", None),
         parentPath=path[:-1],
         breadcrumbs=[e.label for _, e in trail],

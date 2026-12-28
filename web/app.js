@@ -12,15 +12,9 @@ const stageSelect = byId('edit-stage');
 const actions = byId('actions');
 const treeColumns = byId('tree-columns');
 const currentColumn = byId('current-tree-column');
-const ownStrategy = byId('own-strategy');
-const opponentStrategy = byId('opponent-strategy');
-const policy = byId('policy');
-function showPolicy(mode, available) {
-  policy.options[1].disabled = !available;
-  policy.options[1].textContent = available ? '训练模型' : '训练模型（未载入）';
-  policy.value = mode;
-  byId('policy-hint').textContent = available ? '切换策略将重新建立搜索树' : '训练完成后刷新页面即可选择模型';
-}
+const modelSelect = byId('model-select');
+const loadModel = byId('load-model');
+let engine;
 const configurationList = byId('configuration-list');
 const searchArchiveList = byId('search-archive-list');
 const phaseLabels = { Draft: '起始选牌', Playing: '放骰 / 行动', RoundEnd: '园丁结算', Finished: '终局' };
@@ -38,6 +32,59 @@ let currentTree, rootSamples = 0;
 const terminalLabels = ['己方终局均分', '对手终局均分', '平均分差', '模拟胜率', '分差标准差', '分差 95% 区间'];
 const roundRollLabel = '新一轮骰点 · ';
 const roundRollPreviewLimit = 50;
+
+function showPolicyHint() {
+  const tree = currentTree;
+  const hint = byId('policy-hint');
+  if (!tree) {
+    hint.textContent = '新搜索需要已训练的策略价值网络。';
+    return;
+  }
+  const archive = engine?.archive ? '存档内权重 · ' : '';
+  const bonus = tree.marginWeight ? ' · 分差探索系数 ' + tree.marginWeight : '';
+  hint.textContent = tree.puct
+    ? archive + '双方胜率优先 · 同胜率看终局分差 · 未解局面按 PUCT 访问次数推荐' + bonus
+    : '旧搜索存档 · 沿用原目标和模拟策略。载入神经网络可重新分析根盘面。';
+}
+
+async function refreshModels(reset = false) {
+  const next = await (await request('/api/policy')).json();
+  if (next.revision !== position?.revision) return;
+  const chosen = reset ? next.selected : modelSelect.value;
+  const models = next.models.map(({ id, epoch }) => {
+    const name = id === 'best.json' ? '晋级模型' : id === 'latest.json' ? '最新模型'
+      : id.startsWith('history/') ? '历史模型' : id;
+    return new Option(name + (epoch == null ? '' : ' · 第 ' + epoch + ' 代'), id);
+  });
+  if (!models.length) models.push(new Option('暂无可用模型', ''));
+  modelSelect.replaceChildren(...models);
+  if (models.some(item => item.value === chosen)) modelSelect.value = chosen;
+  engine = next;
+  const update = byId('model-update');
+  update.textContent = next.updated
+    ? '磁盘权重已更新。当前搜索仍使用原权重，可保存搜索后重新载入。'
+    : !models[0].value ? '请先训练，或通过 --model 指定神经网络文件。'
+    : !next.archive && !models.some(item => item.value === next.selected) ? '当前模型文件不可用，可选择其他模型。' : '';
+  update.hidden = !update.textContent;
+  if (currentTree) showPolicyHint();
+  updateModelControls();
+}
+
+function updateModelControls() {
+  modelSelect.disabled = loadModel.disabled = busy || Boolean(activeSearch) || dirty || !position || !modelSelect.value;
+  loadModel.textContent = currentTree && !engine?.archive && modelSelect.value === engine?.selected ? '重新载入' : '载入模型';
+}
+
+modelSelect.addEventListener('change', updateModelControls);
+loadModel.addEventListener('click', () => {
+  if (currentTree && (rootSamples || currentTree.path.length || currentTree.placementFilter ||
+      currentTree.actions.some(action => action.closed)) &&
+      !confirm('载入模型将保留根盘面，清空当前搜索树、分支设置和采样。请先保存需要保留的搜索。继续载入？')) return;
+  runWorkspaceRequest(async () => {
+    const response = await request('/api/policy/select', { revision: position.revision, id: modelSelect.value });
+    await showNewPosition(await response.json());
+  });
+});
 
 function option(value, label = String(value)) {
   return [value, label];
@@ -338,22 +385,20 @@ function updateControls() {
   byId('save-search').disabled = held || !position || !rootSamples;
   searchArchiveList.disabled = held || !searchArchives.length;
   byId('load-search').disabled = held || !position || !searchArchiveList.value;
-  const locked = held || dirty || !position;
+  updateModelControls();
+  const locked = held || dirty || !position || !currentTree;
   for (const button of treeColumns.querySelectorAll('.ancestor-tree-column button')) button.disabled = locked;
   byId('roll-dice-fields').disabled = locked;
   const depth = currentTree?.path.length ?? 0;
   const pathEnabled = !currentTree?.pathClosed && !currentTree?.pathFiltered;
-  const canCompare = currentTree ? currentTree.kind === 'decision' && pathEnabled : Boolean(position?.actions.length);
-  const canSearch = currentTree ? currentTree.kind !== 'terminal' && pathEnabled : Boolean(position?.actions.length);
+  const canCompare = currentTree?.kind === 'decision' && pathEnabled;
+  const canSearch = currentTree?.kind !== 'terminal' && pathEnabled;
   byId('start').disabled = locked || !canSearch;
   byId('start').textContent = depth ? '集中搜索当前节点' : (rootSamples ? '继续根节点搜索' : '开始搜索');
   byId('stop').disabled = !activeSearch || activeSearch.stopping || activeSearch.finished;
-  policy.disabled = ownStrategy.disabled = opponentStrategy.disabled = locked;
   byId('tree-root').disabled = locked || !depth;
   byId('tree-up').hidden = !depth;
   byId('tree-up').disabled = locked;
-  for (const input of searchOptionInputs()) input.disabled = held;
-  updateSearchBudget(held);
   byId('samples').disabled = byId('balance').disabled = locked || !canCompare;
   byId('compare').disabled = locked || !canCompare || ![...actionRows.values()]
     .some(row => row.selected?.checked && !row.closed && !row.filteredOut);
@@ -372,7 +417,7 @@ function updateControls() {
   }
   const openBranches = [...actionRows.values()].filter(row => !row.closed).length;
   const sort = byId('sort').value;
-  const canCloseBelow = sort === 'margin' || sort === 'reply-win-rate';
+  const canCloseBelow = sort === 'recommendation' || sort === 'margin' || sort === 'reply-win-rate';
   let hasOpenBelow = false;
   for (const card of Array.from(actions.children).reverse()) {
     const row = actionRows.get(card.dataset.action);
@@ -547,11 +592,8 @@ function showTree(next) {
     ? [...actionRows].filter(([, row]) => row.selected?.checked).map(([id]) => id)
     : next.placementFilter ?? [];
   currentTree = next;
-  showModel(policy.value, next.modelInfo);
-  document.querySelector('.tree-options').hidden = Boolean(next.puct);
-  if (next.puct || !policy.options[1].disabled) byId('policy-hint').textContent = next.puct
-    ? 'PUCT · 样本包含网络估值，未解局面按访问次数推荐' : '切换策略将重新建立搜索树';
-  showTurnReuse();
+  showModel(next.puct || next.modelInfo ? 'model' : 'heuristic', next.modelInfo);
+  showPolicyHint();
   if (next.position && (!samePath || position?.revision !== next.position.revision)) showPosition(next.position, false);
   if (next.ancestors) renderTreeColumns(treeColumns, currentColumn, next.ancestors, next, navigateTree, formatter.format);
   const heading = byId('current-tree-heading');
@@ -737,7 +779,7 @@ function toggleBranch(id, closed, below) {
     branchError();
     const endpoint = below ? '/api/tree/branch/close-below' : '/api/tree/branch';
     const next = await (await request(endpoint, analysisPayload({
-      path: currentTree?.path ?? [], id, closed, below, options: replyOptions()
+      path: currentTree?.path ?? [], id, closed, below
     }))).json();
     showTree(next);
   }, error => branchError(error.status === 404
@@ -747,7 +789,7 @@ function toggleBranch(id, closed, below) {
 function setPlacementFilter(selected) {
   return runWorkspaceRequest(async () => {
     const response = await request('/api/tree/placement-filter', analysisPayload({
-      path: currentTree.path, actions: selected, options: replyOptions()
+      path: currentTree.path, actions: selected
     }));
     showTree(await response.json());
   }, error => branchError(error.message));
@@ -764,7 +806,7 @@ function branchError(message = '') {
 }
 
 async function requestTree(path = [], fold = false) {
-  const payload = analysisPayload({ path, fold, options: replyOptions() });
+  const payload = analysisPayload({ path, fold });
   return (await request('/api/tree', payload, AbortSignal.timeout(10000))).json();
 }
 
@@ -786,7 +828,14 @@ function inspectTree(actionId, path) {
 function orderRows() {
   const rows = [...actionRows.values()];
   const sort = byId('sort').value;
-  if (sort === 'visits') rows.sort((a, b) => b.visits - a.visits);
+  if (sort === 'recommendation' && currentTree?.recommendations) {
+    const ranks = new Map(currentTree.recommendations.order.map((id, i) => [id, i]));
+    const rank = row => ranks.get(row.card.dataset.action) ?? ranks.size;
+    rows.sort((a, b) => rank(a) - rank(b));
+  }
+  if (sort === 'visits' || (sort === 'recommendation' && currentTree?.kind === 'chance')) {
+    rows.sort((a, b) => b.visits - a.visits);
+  }
   if (sort === 'margin') rows.sort((a, b) =>
     (b.margin ?? -Infinity) - (a.margin ?? -Infinity));
   if (sort === 'reply-win-rate') rows.sort((a, b) =>
@@ -809,9 +858,7 @@ function setStatus(state) {
 function resetAnalysis() {
   currentTree = undefined;
   showModel('heuristic');
-  document.querySelector('.tree-options').hidden = false;
-  showPolicy(policy.value, !policy.options[1].disabled);
-  showTurnReuse();
+  showPolicyHint();
   rootSamples = 0;
   setWorkspacePanelAvailable('roll-editor', false);
   for (const column of treeColumns.querySelectorAll('.ancestor-tree-column')) column.remove();
@@ -867,7 +914,14 @@ function showPosition(next, resetTree = true) {
 
 async function showNewPosition(next) {
   showPosition(next);
-  showTree(await requestTree());
+  await refreshModels(true);
+  if (!engine?.available && !engine?.archive) return;
+  try {
+    showTree(await requestTree());
+  } catch (error) {
+    // A missing inference dependency must not block editing or restoring a saved search.
+    byId('policy-hint').textContent = error.message;
+  }
 }
 
 async function runWorkspaceRequest(action, showError = error => notice(error.message)) {
@@ -921,15 +975,12 @@ function searchArchiveStatus(message, tone = 'ok') {
 searchArchiveList.addEventListener('change', updateControls);
 byId('save-search-form').addEventListener('submit', event => {
   event.preventDefault();
-  if (!rootSamples || !validateSearchOptions() || !byId('samples').reportValidity() ||
+  if (!rootSamples || !byId('samples').reportValidity() ||
       !byId('seed').reportValidity()) return;
   const payload = {
     revision: position.revision, name: byId('search-name').value, path: currentTree.path,
     setup: { seed: byId('seed').valueAsNumber, hand: position.hand },
-    settings: {
-      policy: policy.value, ownStrategy: ownStrategy.value, opponentStrategy: opponentStrategy.value,
-      options: searchOptions(), samples: byId('samples').valueAsNumber
-    }
+    settings: { policy: 'active', samples: byId('samples').valueAsNumber }
   };
   runWorkspaceRequest(async () => {
     searchArchiveStatus('正在保存…');
@@ -952,21 +1003,12 @@ byId('load-search-form').addEventListener('submit', event => {
     searchArchiveStatus('正在载入…');
     try {
       const saved = await (await request('/api/search/archives/load', { id: selected.id, revision: position.revision })).json();
-      ownStrategy.value = saved.settings.ownStrategy;
-      showPolicy(saved.settings.policy, saved.settings.policy === 'model' || !policy.options[1].disabled);
-      opponentStrategy.value = saved.settings.opponentStrategy;
-      byId('minimum-samples').value = saved.settings.options.minimumSamples;
-      byId('exploration-rate').value = +(saved.settings.options.explorationRate * 100).toPrecision(15);
-      byId('reply-review-percent').value = saved.settings.options.replyReviewPercent;
-      byId('reply-review-samples').value = saved.settings.options.replyReviewSamples;
-      byId('hierarchical-search').checked = saved.settings.options.hierarchicalSearch ?? true;
-      byId('subaction-minimum').value = saved.settings.options.subactionMinimumSamples ?? 4;
-      byId('subaction-exploration').value = +((saved.settings.options.subactionExplorationRate ?? .15) * 100).toPrecision(15);
       byId('samples').value = saved.settings.samples;
       byId('seed').value = saved.setup.seed;
       byId('search-name').value = selected.name;
       showPosition(saved.position);
       showTree(saved.tree);
+      await refreshModels(true);
       setStatus('stopped');
       searchArchiveStatus('已载入「' + selected.name + '」，可继续搜索。');
     } catch (error) {
@@ -1076,7 +1118,7 @@ byId('roll-dice-form').addEventListener('submit', event => {
   if (dirty || !currentTree?.roundRoll) return;
   const dice = Array.from(byId('roll-dice').querySelectorAll('select'), input => Number(input.value));
   runWorkspaceRequest(async () => {
-    const response = await request('/api/tree/roll', analysisPayload({ path: currentTree.path, dice, options: replyOptions() }));
+    const response = await request('/api/tree/roll', analysisPayload({ path: currentTree.path, dice }));
     showTree(await response.json());
   });
 });
@@ -1115,21 +1157,8 @@ byId('sort').addEventListener('change', () => {
   orderRows();
   updateControls();
 });
-for (const selector of [ownStrategy, opponentStrategy, policy]) {
-  selector.addEventListener('change', async () => {
-    await inspectTree(null, []);
-    if (!rootSamples) setStatus('idle');
-  });
-}
 byId('tree-root').addEventListener('click', () => inspectTree(null, []));
 byId('tree-up').addEventListener('click', () => inspectTree(null, currentTree.parentPath));
-byId('reply-review-percent').addEventListener('input', () => updateSearchBudget(false));
-for (const id of ['minimum-samples', 'subaction-minimum', 'reply-review-samples', 'hierarchical-search']) {
-  byId(id).addEventListener('change', () => {
-    updateSearchBudget(false);
-    if (replyOptions() && currentTree) inspectTree(null, currentTree.path);
-  });
-}
 byId('start').addEventListener('click', () => runAnalysis('search', { path: currentTree?.path ?? [] }));
 byId('comparison').addEventListener('submit', event => {
   event.preventDefault();
@@ -1153,81 +1182,14 @@ async function compareActions(actions) {
 }
 
 function analysisPayload(settings) {
-  return { revision: position.revision, policy: policy.value, ownStrategy: ownStrategy.value, opponentStrategy: opponentStrategy.value, ...settings };
-}
-
-function searchOptions() {
-  return {
-    minimumSamples: byId('minimum-samples').valueAsNumber,
-    explorationRate: byId('exploration-rate').valueAsNumber / 100,
-    replyReviewPercent: byId('reply-review-percent').valueAsNumber,
-    replyReviewSamples: byId('reply-review-samples').valueAsNumber,
-    hierarchicalSearch: byId('hierarchical-search').checked,
-    subactionMinimumSamples: subactionSetting('subaction-minimum'),
-    subactionExplorationRate: subactionSetting('subaction-exploration') / 100
-  };
-}
-
-function subactionSetting(id) {
-  const input = byId(id);
-  const value = input.valueAsNumber;
-  return input.disabled && (!Number.isFinite(value) || !input.validity.valid) ? Number(input.defaultValue) : value;
-}
-
-function showTurnReuse() {
-  const label = byId('turn-reuse');
-  label.hidden = byId('search-budget').hidden || currentTree?.borrowedTurns == null;
-  if (!label.hidden) label.textContent = '本次建树或载入后 · 跨分支完整执行 ' + formatter.format(currentTree.borrowedTurns) +
-    ' 次 · 本地达到 4 次采样的动作包 ' + formatter.format(currentTree.verifiedTurns) + ' 个' +
-    (currentTree.restoredTrials ? ' · 从存档恢复 ' + formatter.format(currentTree.restoredTrials) + ' 个已复验动作包' : '');
-}
-
-function updateSearchBudget(held) {
-  const hierarchy = byId('hierarchical-search');
-  const eligible = ownStrategy.value === 'win-rate' && opponentStrategy.value === 'win-rate';
-  const active = eligible && hierarchy.checked && (currentTree?.hand ?? position?.hand ?? 0) <= 16;
-  hierarchy.disabled = held || !eligible;
-  byId('minimum-label').textContent = active ? '主动作最低样本' : '已展开动作的最低样本';
-  byId('exploration-label').textContent = active ? '主动作强制探索（%）' : '强制探索比例（%）';
-  byId('subaction-minimum').disabled = byId('subaction-exploration').disabled = held || !active;
-  const review = byId('reply-review-percent');
-  const label = byId('search-budget');
-  label.hidden = !active || !review.validity.valid;
-  showTurnReuse();
-  if (label.hidden) return;
-  const remaining = 100 - review.valueAsNumber;
-  const extra = Math.min(35, remaining);
-  const discovery = Math.round(extra * 2 / 7);
-  label.textContent = '自动搜索预算 · 常规 ' + (remaining - extra) + '% · 应手复查 ' + review.valueAsNumber +
-    '% · 最佳路线验证 ' + (extra - discovery) + '% · 新路线探索 ' + discovery + '%';
-}
-
-function replyOptions() {
-  const minimum = byId('minimum-samples');
-  const target = byId('reply-review-samples');
-  const sub = byId('subaction-minimum');
-  return minimum.validity.valid && target.validity.valid && (sub.disabled || sub.validity.valid) ?
-    { minimumSamples: minimum.valueAsNumber, replyReviewSamples: target.valueAsNumber,
-      hierarchicalSearch: byId('hierarchical-search').checked, subactionMinimumSamples: subactionSetting('subaction-minimum') } : undefined;
-}
-
-function searchOptionInputs() {
-  return ['minimum-samples', 'exploration-rate', 'subaction-minimum', 'subaction-exploration',
-    'reply-review-percent', 'reply-review-samples'].map(byId);
-}
-
-function validateSearchOptions() {
-  const inputs = searchOptionInputs().filter(input => !input.disabled);
-  if (inputs.every(input => input.validity.valid)) return true;
-  document.querySelector('.tree-options').open = true;
-  return inputs.every(input => input.reportValidity());
+  return { revision: position.revision, policy: 'active', ...settings };
 }
 
 async function runAnalysis(mode, settings) {
-  if (activeSearch || busy || dirty || !validateSearchOptions()) return;
+  if (activeSearch || busy || dirty || !currentTree) return;
   analysisMode = mode;
   const job = { id: crypto.randomUUID(), controller: new AbortController(), stopping: false, finished: false };
-  const payload = analysisPayload({ id: job.id, ...settings, options: searchOptions() });
+  const payload = analysisPayload({ id: job.id, ...settings });
   activeSearch = job;
   notice();
   byId('comparison-progress').textContent = comparisonHelp;
@@ -1306,11 +1268,10 @@ updateControls();
 try {
   const [catalogResponse, positionResponse] = await Promise.all([request('/api/catalog'), request('/api/position')]);
   catalog = await catalogResponse.json();
-  const engine = await (await request('/api/policy')).json();
-  showPolicy(engine.policy, engine.available);
-  if (engine.strategies) [ownStrategy.value, opponentStrategy.value] = engine.strategies;
-  showPosition(await positionResponse.json());
-  showTree(await requestTree());
+  await showNewPosition(await positionResponse.json());
+  setInterval(() => {
+    if (!document.hidden && !busy && document.activeElement !== modelSelect) refreshModels().catch(() => {});
+  }, 20000);
   await refreshBgaLogin(true).catch(() => {});
   configurations = await (await request('/api/configurations')).json();
   showConfigurations();

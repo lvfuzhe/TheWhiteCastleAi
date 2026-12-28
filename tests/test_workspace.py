@@ -11,7 +11,7 @@ class WorkspaceTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        self.workspace = Workspace(directory.name)
+        self.workspace = Workspace(directory.name, MODEL)
         self.api = self.workspace.handle
         self.request = {
             "revision": 0,
@@ -19,6 +19,12 @@ class WorkspaceTests(unittest.TestCase):
             "ownStrategy": "win-rate",
             "opponentStrategy": "win-rate",
         }
+
+    def test_new_browser_search_requires_neural_network(self):
+        with self.assertRaisesRegex(ValueError, "神经网络"):
+            self.api("tree", dict(self.request, policy="active"))
+        self.assertIsNone(self.workspace.tree)
+        self.assertFalse(self.api("policy")["models"])
 
     def test_edit_stage_and_conflict(self):
         original = self.api("position")
@@ -74,6 +80,10 @@ class WorkspaceTests(unittest.TestCase):
         restored = self.api("search/archives/load", {"id": info["id"], "revision": 1})["tree"]
         for k in ("reply", "result", "actions", "placementFilter", "recommendations"):
             self.assertEqual(restored[k], result[k], k)
+        self.assertTrue(self.api("policy")["archive"])
+        continued = self.api("tree", {"revision": 2, "policy": "active"})
+        self.assertEqual(continued["actions"], result["actions"])
+        self.assertFalse(continued["puct"])
         r["revision"] = 2
         self.api("tree/branch", dict(r, id=b["id"], closed=False))
         child = self.api("tree", dict(r, path=[a["link"]]))
@@ -108,6 +118,11 @@ class WorkspaceTests(unittest.TestCase):
 
         result = solve()
         self.assertTrue(result["reply"]["exact"])
+        order = result["recommendations"]["order"]
+        self.assertEqual(order[0], result["recommendations"]["leader"])
+        replies = {a["id"]: a["reply"] for a in result["actions"]}
+        scores = [(replies[k]["winRate"], replies[k]["margin"]) for k in order]
+        self.assertEqual(scores, sorted(scores, reverse=True))
         self.assertTrue(all(a["reply"]["exact"] for a in result["actions"]))
         self.assertEqual(result["rootSamples"], 0)
         for a in result["actions"]:

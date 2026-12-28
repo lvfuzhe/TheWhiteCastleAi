@@ -12,7 +12,7 @@ from .editor import validate
 from .policy import BASELINE, Policy
 from .rewards import pump
 from .rules import SampleRandom
-from .search import Search
+from .search import Search, margin_weight
 from .state import DRAFT, ROUND_END, Die, Player, State, check
 from .tree import Stats, Value, goals, options
 
@@ -182,6 +182,7 @@ def checkpoint(tree):
         "rng": tree.rng.getstate(),
         "filters": [[list(k), list(v)] for k, v in tree.filters.items()],
         "weights": tree.policy.weights,
+        "marginWeight": tree.margin_weight,
         "modelInfo": getattr(tree.policy, "info", None),
         "legacy": tree.legacy.data if tree.legacy else None,
     }
@@ -193,6 +194,7 @@ def restore(s, saved):
     if policy is not BASELINE:
         policy.info = cp.get("modelInfo")
     tree = Search(s, goals(saved["settings"]), policy)
+    tree.margin_weight = margin_weight(cp.get("marginWeight", 0.0))
     tree.sample_source = cp.get("sampleSource")
     tree.modified = cp.get("modified", True)
     legacy = cp if "nodes" in cp else cp.get("legacy")

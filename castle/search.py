@@ -10,6 +10,19 @@ from .state import FINISHED, check
 from .tree import Tree, Value, decision_moves, placement_key
 
 
+def margin_weight(raw):
+    weight = float(raw)
+    check(0 <= weight <= 0.005, "分差辅助系数须为 0–0.005。")
+    return weight
+
+
+def exploration_value(v, ours, weight):
+    win = v.win if ours else 1 - v.win
+    if not weight:
+        return win
+    return win + weight * math.tanh((v.margin if ours else -v.margin) / 15)
+
+
 def reduced(node, e, minimum, own):
     if not e.value or e.visits < minimum or not node.best or node.best.visits < minimum:
         return False
@@ -56,7 +69,8 @@ class Search(Tree):
                 v = e.value or node.prediction
             elif e.visits:
                 v = e.target.stats.mean()
-            q = v.win if node.state.active == self.own else 1 - v.win
+            # Never change stored probabilities, exact rankings or training labels.
+            q = exploration_value(v, node.state.active == self.own, self.margin_weight)
             return q + bonus * e.prior / (1 + e.visits)
 
         return max(pool, key=score)

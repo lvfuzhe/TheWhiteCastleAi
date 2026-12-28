@@ -5,27 +5,42 @@ from threading import Event, RLock
 
 from . import editor
 from .catalog import catalog
-from .collector import collect
+from .collector import GOALS, collect
 from .dataset import Dataset
-from .history import read_history, run_directory
+from .history import model_files, model_version, read_history, run_directory
 from .policy import BASELINE, MODEL, Policy
 from .report import describe
 from .rules import generate
-from .search import Search
+from .search import Search, margin_weight
 from .state import check
 from .storage import DEFAULT_DIR, Store
 from .tree import goals, options
 
 
+def default_model():
+    best = MODEL.parent / "puct" / "best.json"
+    demo = MODEL.parent / "puct-demo" / "best.json"
+    return demo if not best.is_file() and demo.is_file() else best
+
+
+def request_policy(data):
+    # Older clients could send per-seat goals without specifying a rollout policy.
+    if "policy" in data:
+        return data["policy"]
+    return "heuristic" if "ownStrategy" in data or "opponentStrategy" in data else "active"
+
+
 class Workspace:
-    def __init__(self, directory=DEFAULT_DIR, model=MODEL):
+    def __init__(self, directory=DEFAULT_DIR, model=None, weight=0.0):
         self.lock = RLock()
         self.store = Store(directory)
         self.samples = Dataset(self.store.root / "samples.sqlite3")
         self.pause_file = self.store.root / "collection.paused"
         self.collecting = not self.pause_file.exists()
         self.collection_error = None
-        self.model = model
+        self.initial_model = self.model = model or default_model()
+        self.margin_weight = margin_weight(weight)
+        self.archive_options = None
         self.root = generate(42, 1)
         self.tree = None
         self.revision = 0
@@ -36,10 +51,11 @@ class Workspace:
         check(self.running is None, "请先停止正在运行的分析。")
         check(data is None or data["revision"] == self.revision, "局面已在另一个页面修改，请刷新后重试。")
 
-    def replace(self, state, tree=None):
+    def replace(self, state, tree=None, archive_options=None):
         position = editor.view(state, self.revision + 1)
         self.revision += 1
         self.root, self.tree = state, tree
+        self.archive_options = archive_options
         return position
 
     def position(self, path):
@@ -48,9 +64,51 @@ class Workspace:
         check(self.tree, "搜索路径已失效，请返回根节点。")
         return self.tree.walk(path)[0].state
 
+    def policy_status(self):
+        trained = self.tree is not None and self.tree.policy is not BASELINE
+        active = getattr(self.tree.policy, "weight_id", None) if trained else None
+        choices = []
+        updated = False
+        selected = self.model.relative_to(run_directory(self.initial_model)).as_posix()
+        for key, path in model_files(self.initial_model).items():
+            if key.startswith("history/") and key != selected:
+                epoch = int(path.stem[6:])
+            else:
+                epoch, version = model_version(path)
+                if version is None:
+                    continue
+                if key == selected:
+                    updated = active is not None and active != version
+            choices.append({"id": key, "epoch": epoch})
+        return {
+            "available": self.model.is_file() or trained,
+            "policy": "model" if self.tree is None or trained else "heuristic",
+            "strategies": self.tree.goals if self.tree else GOALS,
+            "revision": self.revision,
+            "models": choices,
+            "selected": selected,
+            "updated": updated,
+            "archive": self.archive_options is not None,
+        }
+
+    def model_tree(self, path):
+        check(path.is_file(), "未找到晋级模型，请先训练或选择已有的神经网络。")
+        policy = Policy.load(path)
+        check(hasattr(policy, "predict"), "新搜索需要策略价值网络，请选择神经网络模型。")
+        policy.margin_weight = self.margin_weight
+        return Search(self.root, GOALS, policy)
+
+    def search_options(self, data):
+        return options(self.archive_options if request_policy(data) == "active" else data.get("options"))
+
     def analysis(self, data):
+        # New browser searches have one objective. Loaded archives keep their original settings.
+        mode = request_policy(data)
+        if mode == "active":
+            if self.tree is None or (self.archive_options is None and not self.tree.puct):
+                self.tree = self.model_tree(self.model)
+            return self.tree
         strategies = goals(data)
-        mode = data.get("policy", "heuristic")
         check(mode in ("heuristic", "model"), "请选择有效的模拟策略。")
         if (
             self.tree is None
@@ -59,11 +117,14 @@ class Workspace:
         ):
             check(mode == "heuristic" or self.model.is_file(), "未找到模型，请先执行训练。")
             policy = BASELINE if mode == "heuristic" else Policy.load(self.model)
+            if policy is not BASELINE:
+                policy.margin_weight = self.margin_weight
             self.tree = Search(self.root, strategies, policy)
+            self.archive_options = None
         return self.tree
 
     def tree_view(self, op, data):
-        opts = options(data.get("options"))
+        opts = self.search_options(data)
         tree = self.analysis(data)
         node, trail = tree.walk(data.get("path"), data.get("fold", False))
         if op == "roll":
@@ -129,12 +190,7 @@ class Workspace:
             if path == "position" and data is None:
                 return editor.view(self.root, self.revision)
             if path == "policy":
-                trained = self.tree is not None and self.tree.policy is not BASELINE
-                return {
-                    "available": self.model.is_file() or trained,
-                    "policy": "model" if trained else "heuristic",
-                    "strategies": self.tree.goals if self.tree else None,
-                }
+                return self.policy_status()
             if path == "search/stop":
                 if self.running is not None and data["id"] == self.running:
                     self.stop.set()
@@ -148,6 +204,12 @@ class Workspace:
                 s = editor.edit(self.position(edits.get("path")), edits, data["stage"])
                 return editor.view(s, self.revision)
             self.idle(data)
+            if path == "policy/select":
+                model = model_files(self.initial_model).get(data["id"])
+                check(model is not None, "模型不存在，请刷新后重试。")
+                tree = self.model_tree(model)
+                self.model = model
+                return self.replace(self.root, tree)
             if path == "position":
                 return self.replace(editor.edit(self.position(data.get("path")), data))
             if path == "configurations":
@@ -158,6 +220,13 @@ class Workspace:
             if path == "search/archives":
                 check(self.tree, "请先搜索。")
                 mode = "heuristic" if self.tree.policy is BASELINE else "model"
+                if request_policy(data["settings"]) == "active":
+                    data["settings"].update(
+                        policy=mode,
+                        ownStrategy=self.tree.goals[0],
+                        opponentStrategy=self.tree.goals[1],
+                        options=self.search_options(data["settings"]),
+                    )
                 check(data["settings"].get("policy", mode) == mode, "模拟策略已切换，请刷新后重试。")
                 return self.store.save(self.root, data, self.tree)
             if path in ("configurations/load", "search/archives/load"):
@@ -169,7 +238,7 @@ class Workspace:
                 settings["policy"] = "heuristic" if tree.policy is BASELINE else "model"
                 opts = options(settings["options"])
                 result = describe(tree, node, trail, opts, self.revision + 1, tree.solve(node, trail))
-                self.replace(s, tree)
+                self.replace(s, tree, opts)
                 return {
                     "position": result["position"],
                     "tree": result,
@@ -190,7 +259,7 @@ class Workspace:
         with self.lock:
             self.idle(data)
             check(isinstance(data["id"], str) and data["id"], "缺少搜索编号。")
-            opts = options(data.get("options"))
+            opts = self.search_options(data)
             tree = self.analysis(data)
             job = tree.job(data, opts, compare)
             self.running = data["id"]

@@ -159,57 +159,19 @@
             <span class="service-memory" title="分析服务进程的驻留内存">服务内存 —</span>
             <span class="search-status" id="search-status" role="status">待开始</span>
           </div>
-          <div class="strategy-controls">
-            <label>
-              <span>我方策略</span>
-              <select id="own-strategy" disabled>
-                <option value="win-rate" selected>以胜率为目标</option>
-                <option value="lower-rival-score">压低对手得分</option>
-                <option value="raise-own-score">提高我方得分</option>
-                <option value="normal">正常（弱档）</option>
-              </select>
+          <div class="model-controls">
+            <label><span>训练模型</span>
+              <select id="model-select" disabled></select>
             </label>
-            <label>
-              <span>对手策略</span>
-              <select id="opponent-strategy" disabled>
-                <option value="win-rate" selected>以胜率为目标</option>
-                <option value="lower-rival-score">压低我方得分</option>
-                <option value="raise-own-score">提高对手自身得分</option>
-                <option value="normal">正常（弱档）</option>
-              </select>
-            </label>
-          </div>
-          <div class="strategy-controls policy-controls">
-            <label><span>双方模拟策略</span>
-              <select id="policy" disabled>
-                <option value="heuristic">启发式基线</option>
-                <option value="model" disabled>训练模型（未载入）</option>
-              </select>
-            </label>
-            <span id="policy-hint">切换策略将重新建立搜索树</span>
+            <button class="button execute" id="load-model" disabled>重新载入</button>
           </div>
           <p id="model-info" hidden></p>
+          <p id="policy-hint"></p>
+          <p id="model-update" role="status" hidden></p>
           <div class="search-controls">
             <button class="button start" id="start" disabled>开始搜索</button>
             <button class="button stop" id="stop" disabled>停止</button>
           </div>
-          <details class="tree-options">
-            <summary>探索参数</summary>
-            <label class="hierarchy-option">
-              <input id="hierarchical-search" type="checkbox" checked>
-              分层搜索（双方胜率策略，开局至第 16 手）
-            </label>
-            <div class="strategy-controls">
-              <label><span id="minimum-label">主动作最低样本</span><input id="minimum-samples" type="number" value="16" min="1" max="100000" required></label>
-              <label><span id="exploration-label">主动作强制探索（%）</span><input id="exploration-rate" type="number" value="10" min="0" max="100" step="any" required></label>
-              <label><span>子动作最低样本</span><input id="subaction-minimum" type="number" value="4" min="1" max="100000" required></label>
-              <label><span>子动作强制探索（%）</span><input id="subaction-exploration" type="number" value="15" min="0" max="100" step="any" required></label>
-              <label><span>应手复查预算（%）</span><input id="reply-review-percent" type="number" value="15" min="0" max="100" required></label>
-              <label><span>每个应手的复查目标</span><input id="reply-review-samples" type="number" value="32" min="1" max="100000" required></label>
-            </div>
-            <p id="search-budget"></p>
-            <p id="turn-reuse" hidden></p>
-          </details>
           <details class="search-archives" id="search-archives" hidden>
             <summary>搜索存档</summary>
             <div class="search-archive-controls">
@@ -229,7 +191,7 @@
             <div><span>当前分支数</span><strong id="action-count">0</strong></div>
           </div>
           <form class="comparison-controls" id="comparison">
-            <label><span>每个动作的搜索样本数</span><input id="samples" type="number" value="160000" required min="1" max="2147483647"></label>
+            <label><span>每个动作的搜索样本数</span><input id="samples" type="number" value="8" required min="1" max="2147483647"></label>
             <button class="button secondary" id="balance" type="button" disabled>均衡采样</button>
             <button class="button secondary" id="compare" disabled>补采样</button>
           </form>
@@ -256,9 +218,10 @@
             <div class="actions-head">
               <p id="visit-label">访问占比按本节点开启的分支计算</p>
               <label class="sort-label">排序<select id="sort">
+                <option value="recommendation" selected>AI 推荐</option>
                 <option value="rules">规则顺序</option>
                 <option value="visits">访问占比</option>
-                <option value="margin" selected>平均分差</option>
+                <option value="margin">平均分差</option>
                 <option value="reply-win-rate">最佳应手胜率</option>
               </select></label>
             </div>

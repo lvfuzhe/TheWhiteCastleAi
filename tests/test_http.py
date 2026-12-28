@@ -5,6 +5,7 @@ import unittest
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+from castle.policy import MODEL
 from castle.server import create_server
 
 
@@ -12,7 +13,7 @@ class HttpTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.temp = tempfile.TemporaryDirectory()
-        cls.server = create_server(0, cls.temp.name)
+        cls.server = create_server(0, cls.temp.name, MODEL)
         cls.worker = threading.Thread(target=cls.server.serve_forever, daemon=True)
         cls.worker.start()
         cls.base = f"http://127.0.0.1:{cls.server.server_port}"

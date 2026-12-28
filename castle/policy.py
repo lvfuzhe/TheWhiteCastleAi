@@ -6,7 +6,7 @@ from pathlib import Path
 
 from .actions import actions
 from .catalog import ANY, CARDS, GARDEN_COST, GARDEN_POINTS, YARDS, Effect
-from .history import model_info
+from .history import model_info, weight_id
 from .rewards import expanded
 from .rules import random_result, resolve, step
 from .state import FINISHED, check, outcome, scores
@@ -196,6 +196,7 @@ class Policy:
         if data["version"] == 2:
             check(isinstance(data.get("weights"), dict), "策略价值模型格式无效。")
             policy = cls.from_archive(data["weights"])
+            policy.weight_id = weight_id(data)
         else:
             check(data["version"] == 1 and tuple(data["features"]) == FEATURES, "模型特征版本不兼容。")
             policy = cls(data["weights"])

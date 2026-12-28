@@ -12,7 +12,7 @@ from castle.encoding import ACTION_SIZE, BOARD_SIZE, board, candidates, tasks
 from castle.history import games_at, model_info, read_history
 from castle.policy import Policy
 from castle.rules import generate
-from castle.search import Search
+from castle.search import Search, exploration_value, margin_weight
 from castle.state import ROUND_END, new_game
 from castle.tree import Value, decision_moves
 from castle.workspace import Workspace
@@ -29,6 +29,16 @@ WIN = ("win-rate", "win-rate")
 
 
 class EncodingTests(unittest.TestCase):
+    def test_margin_bonus_is_bounded_and_actor_relative(self):
+        v = Value(65, 35, 0.4)
+        self.assertEqual(exploration_value(v, True, 0), v.win)
+        bonus = margin_weight("0.005") * math.tanh(2)
+        self.assertAlmostEqual(exploration_value(v, True, 0.005), 0.4 + bonus)
+        self.assertAlmostEqual(exploration_value(v, False, 0.005), 0.6 - bonus)
+        for weight in (-0.001, 0.006, float("nan"), float("inf")):
+            with self.assertRaises(ValueError):
+                margin_weight(weight)
+
     def test_legacy_cumulative_games(self):
         with tempfile.TemporaryDirectory() as directory:
             run = Path(directory)
@@ -137,13 +147,80 @@ class NeuralTests(unittest.TestCase):
         self.assertEqual(edge.target.state.round, 2)
         self.assertAlmostEqual(tree.root.value.win, edge.target.prediction.win)
 
+    def test_recommendations_before_and_after_proof(self):
+        self.policy.margin_weight = 0.005
+        tree = Search(new_game(42), WIN, self.policy)
+        root = tree.root
+        a, b, c = root.edges.values()
+        for edge, value in zip((a, b, c), (Value(80, 20, 0.6), Value(45, 55, 0.601), Value(52, 48, 0.601))):
+            tree.follow(root, edge).value = value
+            edge.target.stats.add(value)
+            edge.visits = 1
+        self.assertIs(tree.puct_edge(root), a)
+        self.assertEqual(tree.ranking(root), [c, b, a])
+        a.visits = 10
+        self.assertEqual(tree.ranking(root), [a, c, b])
+        for edge in (a, b, c):
+            edge.target.exact = True
+        self.assertEqual(tree.ranking(root), [c, b, a])
+        self.assertEqual(a.value.win, 0.6)
+
+    def test_browser_model_versions_and_explicit_reload(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run = Path(directory)
+            best = run / "best.json"
+            history = run / "history" / "epoch-000005.json"
+            history.parent.mkdir()
+            original = json.dumps({"version": 2, "epoch": 5, "weights": self.policy.weights})
+            best.write_text(original)
+            history.write_text(original)
+            (run / "unrelated.json").write_text(original)
+            ws = Workspace(run, best)
+            request = {"revision": 0, "policy": "active", "ownStrategy": "raise-own-score"}
+            self.assertEqual(ws.handle("policy")["strategies"], WIN)
+            view = ws.handle("tree", {"revision": 0})
+            self.assertTrue(view["puct"])
+            self.assertEqual(ws.tree.goals, WIN)
+            self.assertEqual(view["marginWeight"], 0)
+            status = ws.handle("policy")
+            self.assertEqual(status["selected"], "best.json")
+            self.assertEqual(
+                [m["id"] for m in status["models"]], ["best.json", "history/epoch-000005.json"]
+            )
+            best.write_text(original + "\n")
+            self.assertFalse(ws.handle("policy")["updated"])
+            with torch.no_grad():
+                self.policy.net.policy[-1].weight.fill_(10)
+            best.write_text(json.dumps({"version": 2, "epoch": 6, "weights": self.policy.weights}))
+            self.assertTrue(ws.handle("policy")["updated"])
+            self.assertEqual(ws.handle("tree", request)["modelInfo"]["epoch"], 5)
+            current = ws.tree
+            for key in ("../best.json", "unrelated.json", "latest.json"):
+                with self.assertRaises(ValueError):
+                    ws.handle("policy/select", dict(request, id=key))
+                self.assertIs(ws.tree, current)
+            job = ws.start(dict(request, id="active"), False)
+            next(job)
+            with self.assertRaises(ValueError):
+                ws.handle("policy/select", dict(request, id="best.json"))
+            job.close()
+            ws.handle("policy/select", dict(request, id="best.json"))
+            self.assertIs(ws.root, current.root.state)
+            self.assertFalse(ws.handle("policy")["updated"])
+            with self.assertRaises(ValueError):
+                ws.handle("tree", request)
+            view = ws.handle("tree", dict(request, revision=1))
+            self.assertEqual((view["modelInfo"]["epoch"], view["rootSamples"]), (6, 0))
+            ws.handle("policy/select", {"revision": 1, "id": "history/epoch-000005.json"})
+            self.assertEqual(ws.tree.policy.info["epoch"], 5)
+
     def test_archive_and_continued_search(self):
         with tempfile.TemporaryDirectory() as directory:
             model = Path(directory) / "model.json"
             model.write_text(
                 json.dumps({"version": 2, "epoch": 5, "totalGames": 196, "weights": self.policy.weights})
             )
-            ws = Workspace(directory, model)
+            ws = Workspace(directory, model, weight=0.005)
             request = {
                 "revision": 0,
                 "ownStrategy": "win-rate",
@@ -159,14 +236,23 @@ class NeuralTests(unittest.TestCase):
             frame = list(ws.start(job, True))[-1]
             self.assertEqual(frame["tree"]["recommendations"]["leader"], second)
             info = ws.handle(
-                "search/archives", dict(request, settings=job, name="神经网络", setup={"seed": 42})
+                "search/archives",
+                dict(
+                    request,
+                    settings={"policy": "active", "samples": 3},
+                    name="神经网络",
+                    setup={"seed": 42},
+                ),
             )
             model.unlink()
             expected = list(ws.start(job, True))[-1]["tree"]
+            ws.margin_weight = 0.0
             saved = ws.handle("search/archives/load", {"revision": 0, "id": info["id"]})
+            self.assertEqual(saved["tree"]["marginWeight"], 0.005)
+            self.assertEqual(saved["settings"]["ownStrategy"], "win-rate")
             self.assertEqual(saved["tree"]["result"], frame["tree"]["result"])
             self.assertEqual(saved["tree"]["modelInfo"], root["modelInfo"])
-            restored = list(ws.start(dict(job, revision=1), True))[-1]["tree"]
+            restored = list(ws.start(dict(job, revision=1, policy="active"), True))[-1]["tree"]
             self.assertEqual(restored["actions"], expected["actions"])
             self.assertEqual(restored["result"], expected["result"])
 
@@ -187,6 +273,9 @@ class NeuralTests(unittest.TestCase):
     def test_training_preset_is_opt_in(self):
         small = parse_args(["--resume"])
         self.assertIsNone(small.lr)
+        self.assertEqual(small.margin_weight, 0.0)
+        comparison = parse_args(["--evaluate", "best.json", "--margin-weight", "0.005", "--compare-margin"])
+        self.assertTrue(comparison.compare_margin)
         self.assertEqual((small.workers, small.games, small.eval_games), (2, 8, 4))
         extended = parse_args(["--preset", "10k"])
         self.assertEqual((extended.workers, extended.games, extended.eval_games), (4, 200, 64))

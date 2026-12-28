@@ -13,11 +13,12 @@ import torch
 from torch.nn import functional as F
 from torch.nn.utils.rnn import pad_sequence
 
-from .arena import Arena
+from .arena import Arena, summarize
 from .dataset import Dataset, action_key, restore_state
 from .history import games_at, read_history
 from .neural import FORMAT, MARGIN_SCALE, SCORE_SCALE, Network, NeuralPolicy, batch, observe
 from .policy import Policy
+from .search import margin_weight
 from .state import check
 from .storage import DEFAULT_DIR
 from .tree import decision_moves
@@ -162,6 +163,7 @@ def train(args):
         del state
 
     policy, best = NeuralPolicy(net), NeuralPolicy(champion)
+    policy.margin_weight = best.margin_weight = getattr(args, "margin_weight", 0.0)
     if args.resume:
         # Capture both surviving generations before overwriting legacy best/latest exports.
         archive(args.run, export(policy, epoch, total))
@@ -217,6 +219,7 @@ def train(args):
                 batchSize=args.batch_size,
                 capacity=args.capacity,
                 simulations=args.simulations,
+                marginWeight=policy.margin_weight,
                 decisions=decisions,
                 replay=len(replay),
                 searchSamples=len(extra),
@@ -269,6 +272,14 @@ def parse_args(argv=None):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--resume", action="store_true")
     mode.add_argument("--evaluate", type=Path, metavar="MODEL")
+    parser.add_argument(
+        "--margin-weight", type=margin_weight, default=0.0, help="PUCT margin bonus bound (0 to 0.005)"
+    )
+    parser.add_argument(
+        "--compare-margin",
+        action="store_true",
+        help="paired evaluation against the same model with a zero margin bonus",
+    )
     parser.add_argument("--opponent", type=Path, help="also evaluate against this exported model")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--games", type=int)
@@ -298,6 +309,12 @@ def parse_args(argv=None):
     for key, (small, extended) in defaults.items():
         if getattr(args, key) is None:
             setattr(args, key, extended if args.preset else small)
+    if args.compare_margin and (
+        not args.evaluate or args.opponent or not args.margin_weight or not args.simulations
+    ):
+        parser.error(
+            "--compare-margin 需要 --evaluate、正数搜索次数和非零 --margin-weight，不能指定 --opponent。"
+        )
     if (
         min(args.games, args.epochs, args.eval_games, args.workers, args.capacity, args.batch_size) < 1
         or not 0 <= args.sample_share < 1
@@ -318,8 +335,32 @@ def main():
     if args.evaluate:
         opponent = Policy.load(args.opponent) if args.opponent else None
         start = 2**31 + args.seed
-        with Arena(Policy.load(args.evaluate), opponent, args.workers) as arena:
-            result = arena.evaluate(range(start, start + args.eval_games), args.simulations)
+        policy = Policy.load(args.evaluate)
+        policy.margin_weight = args.margin_weight
+        seeds = range(start, start + args.eval_games)
+        if args.compare_margin:
+            check(hasattr(policy, "predict"), "分差对照需要神经网络。")
+            control = copy.copy(policy)
+            control.margin_weight = 0.0
+            with Arena(policy, control, args.workers) as arena:
+                pairs = list(arena.run("champion", seeds, args.simulations))
+            print(
+                json.dumps(
+                    {
+                        "marginWeight": args.margin_weight,
+                        "seed": args.seed,
+                        "simulations": args.simulations,
+                        "pairWins": sum(a + b == 2 for a, b, _, _ in pairs),
+                        "pairLosses": sum(a + b == 0 for a, b, _, _ in pairs),
+                        **summarize(pairs),
+                    }
+                )
+            )
+            return
+        if opponent:
+            opponent.margin_weight = args.margin_weight
+        with Arena(policy, opponent, args.workers) as arena:
+            result = arena.evaluate(seeds, args.simulations)
         if opponent:
             result["opponent"] = result.pop("champion")
         print(json.dumps(result))

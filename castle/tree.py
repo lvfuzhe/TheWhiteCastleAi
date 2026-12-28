@@ -216,6 +216,7 @@ class Tree:
         self.own = s.active
         self.goals = strategies
         self.policy = policy
+        self.margin_weight = getattr(policy, "margin_weight", 0.0)
         self.puct = hasattr(policy, "predict") and strategies == ("win-rate", "win-rate")
         self.root = Node(s, s if s.phase == ROUND_END else None)
         self.rng = random.Random(s.random)

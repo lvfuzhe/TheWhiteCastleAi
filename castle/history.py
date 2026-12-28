@@ -1,6 +1,8 @@
 """Training log and exported model metadata, also available to the standard-library server."""
 
+import hashlib
 import json
+from functools import lru_cache
 
 
 def read_history(run):
@@ -50,3 +52,33 @@ def model_info(path, data):
             # A missing or damaged sidecar should never prevent loading valid weights.
             total = None
     return {"kind": "neural", "epoch": epoch, "totalGames": total}
+
+
+def weight_id(data):
+    """Ignore re-exports of the same promoted weights after an unsuccessful challenge."""
+    return hashlib.sha256(data["weights"]["data"].encode("ascii")).digest()
+
+
+@lru_cache(maxsize=8)
+def _version(path, mtime_ns, size, inode):
+    data = json.loads(path.read_text(encoding="utf8"))
+    if data["version"] == 2:
+        return data.get("epoch"), weight_id(data)
+    return None, None
+
+
+def model_version(path):
+    try:
+        stat = path.stat()
+        return _version(path, stat.st_mtime_ns, stat.st_size, stat.st_ino)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return None, None
+
+
+def model_files(initial):
+    """Only offer known exports from this run. Never interpret a client ID as a path."""
+    run = run_directory(initial)
+    exports = [run / "best.json", run / "latest.json", initial]
+    history = sorted((run / "history").glob("epoch-*.json"), reverse=True)
+    exports.extend(path for path in history if path.stem[6:].isdigit())
+    return {path.relative_to(run).as_posix(): path for path in exports if path.is_file()}

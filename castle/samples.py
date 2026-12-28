@@ -8,7 +8,7 @@ from pathlib import Path
 from .collector import GOALS, collect
 from .dataset import MIN_VISITS, Dataset, restore_state
 from .policy import Policy
-from .search import Search
+from .search import Search, margin_weight
 from .state import check
 from .storage import DEFAULT_DIR, Store
 
@@ -27,11 +27,12 @@ def import_archives(dataset, directory, ids):
     return changes
 
 
-def reanalyze(dataset, model, simulations, limit):
+def reanalyze(dataset, model, simulations, limit, weight=0.0):
     import torch
 
     torch.set_num_threads(1)
     policy = Policy.load(model)
+    policy.margin_weight = margin_weight(weight)
     check(hasattr(policy, "predict"), "重搜需要策略价值网络。")
     check(simulations >= MIN_VISITS and limit > 0, f"重搜次数至少 {MIN_VISITS}，局面数须为正。")
     changes = 0
@@ -56,6 +57,7 @@ def main():
     archives.add_argument("ids", nargs="*", help="archive IDs, default all local searches")
     search = commands.add_parser("reanalyze")
     search.add_argument("--model", required=True, type=Path)
+    search.add_argument("--margin-weight", type=margin_weight, default=0.0)
     search.add_argument("--simulations", default=128, type=int)
     search.add_argument("--limit", default=100, type=int)
     args = parser.parse_args()
@@ -69,7 +71,7 @@ def main():
         elif args.command == "archives":
             changes = import_archives(dataset, args.data_dir, args.ids)
         elif args.command == "reanalyze":
-            changes = reanalyze(dataset, args.model, args.simulations, args.limit)
+            changes = reanalyze(dataset, args.model, args.simulations, args.limit, args.margin_weight)
     except (ValueError, KeyError, TypeError, OSError, EOFError, IndexError, AttributeError) as exc:
         parser.error(str(exc))
     print(json.dumps({"changed": changes, **dataset.stats()}))
