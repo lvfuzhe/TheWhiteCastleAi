@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>双人局面分析 · 姬路城</title>
+  <link rel="icon" type="image/png" href="/art/components/base/icons/seal.png">
+  <link rel="stylesheet" href="/style.css?v=10">
+  <script defer src="/memory.js"></script>
+  <script src="/app.js?v=19" type="module"></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <span class="brand">姬路城</span>
+      <span class="product">对局工具</span>
+      <span id="memory" class="service-memory" title="分析服务进程的驻留内存">服务内存 —</span>
+    </div>
+  </header>
+  <main>
+    <div class="intro">
+      <div>
+        <h1>双人局面分析</h1>
+        <p class="position-caption" id="position-caption">正在载入局面…</p>
+      </div>
+      <form class="setup" id="setup">
+        <label>手数<select id="hand" aria-label="手数"></select></label>
+        <label>种子<input id="seed" type="number" value="42" min="-2147483648" max="2147483647" required></label>
+        <button class="button secondary" id="generate" disabled>生成局面</button>
+      </form>
+    </div>
+
+    <p class="notice" id="notice" role="status" hidden></p>
+    <div class="workspace">
+      <section class="editor" aria-label="局面">
+        <div class="workspace-tabs" id="workspace-tabs" role="tablist" aria-label="局面视图">
+          <button type="button" class="tab" id="board-tab" role="tab" aria-controls="board-panel" aria-selected="true">盘面</button>
+          <button type="button" class="tab" id="editor-tab" role="tab" aria-controls="position-editor" aria-selected="false" tabindex="-1">编辑局面</button>
+          <button type="button" class="tab" id="positions-tab" role="tab" aria-controls="position-configurations" aria-selected="false" tabindex="-1">局面存档</button>
+          <button type="button" class="tab" id="bga-tab" role="tab" aria-controls="bga-panel" aria-selected="false" tabindex="-1">BGA 导入</button>
+          <button type="button" class="tab" id="roll-tab" role="tab" aria-controls="roll-editor" aria-selected="false" tabindex="-1" hidden>重置骰子</button>
+        </div>
+        <div class="tabletop" id="board-panel" role="tabpanel" aria-labelledby="board-tab">
+          <p>点选骰子、棋子或卡牌可定位到编辑项</p>
+          <div id="tabletop"></div>
+        </div>
+        <div class="position-editor" id="position-editor" role="tabpanel" aria-labelledby="editor-tab" hidden>
+          <div class="editor-toolbar">
+            <nav id="tabs" aria-label="局面编辑">
+              <button type="button" class="tab" data-tab="board" aria-pressed="true">公共版图</button>
+              <button type="button" class="tab" data-tab="0" aria-pressed="false">玩家 1</button>
+              <button type="button" class="tab" data-tab="1" aria-pressed="false">玩家 2</button>
+            </nav>
+            <button type="button" class="tab" id="discard-edits" hidden>撤销修改</button>
+            <button type="button" class="button secondary" id="apply" disabled>应用修改</button>
+            <span id="edit-status" hidden>有待应用的修改</span>
+          </div>
+          <form id="editor-form">
+            <fieldset id="editor-fields" disabled>
+              <div class="editor-section">
+                <label><span>局面阶段</span><select id="edit-stage" aria-label="局面阶段"></select></label>
+              </div>
+              <div id="editor-content"></div>
+            </fieldset>
+          </form>
+        </div>
+        <div id="position-configurations" role="tabpanel" aria-labelledby="positions-tab" hidden>
+          <div class="configuration-controls">
+            <form id="save-configuration">
+              <label for="configuration-name">配置名称</label>
+              <input id="configuration-name" type="text" maxlength="64" placeholder="例如：第 12 手 · 抢黑骰" required>
+              <button class="button secondary" id="save-config" disabled>保存局面</button>
+            </form>
+            <form id="load-configuration">
+              <label for="configuration-list">已保存的局面</label>
+              <select id="configuration-list" required disabled><option value="">暂无配置</option></select>
+              <button class="button secondary" id="load-config" disabled>载入局面</button>
+            </form>
+          </div>
+        </div>
+        <div id="bga-panel" role="tabpanel" aria-labelledby="bga-tab" hidden>
+          <form id="bga-import" class="bga-import" aria-describedby="bga-import-help">
+            <p id="bga-import-help">支持进行中的双人基础版，可在开局选牌、放骰前、回合确认或轮末园丁结算时导入。</p>
+            <fieldset id="bga-import-fields" disabled>
+              <label class="bga-link">BGA 对局链接
+                <input id="bga-url" type="url" placeholder="https://en.boardgamearena.com/table?table=…" maxlength="2048" required>
+              </label>
+              <label>BGA 账号<input id="bga-username" type="text" autocomplete="username" maxlength="254" required></label>
+              <label>BGA 密码<input id="bga-password" type="password" autocomplete="current-password" maxlength="1024" required></label>
+              <button class="button secondary">导入盘面</button>
+              <div class="bga-login">
+                <label><input id="bga-remember" type="checkbox" checked> 自动保存密码</label>
+                <span id="bga-login-status" role="status"></span>
+                <button class="button secondary" id="bga-forget" type="button" hidden>清除登录</button>
+              </div>
+            </fieldset>
+          </form>
+        </div>
+        <div id="roll-editor" role="tabpanel" aria-labelledby="roll-tab" hidden>
+          <form id="roll-dice-form" class="editor-section">
+            <p>指定新一轮的桥骰点数，保留搜索树和已有样本。</p>
+            <fieldset id="roll-dice-fields" disabled>
+              <div id="roll-dice"></div>
+              <button class="button secondary">应用骰点并深入</button>
+            </fieldset>
+          </form>
+        </div>
+      </section>
+
+      <aside class="analysis" aria-label="双人 AI 分析">
+        <div class="analysis-head">
+          <div class="analysis-title">
+            <h2>双人 AI 搜索</h2>
+            <span class="service-memory" title="分析服务进程的驻留内存">服务内存 —</span>
+            <span class="search-status" id="search-status" role="status">待开始</span>
+          </div>
+          <div class="strategy-controls">
+            <label>
+              <span>我方策略</span>
+              <select id="own-strategy" disabled>
+                <option value="win-rate" selected>以胜率为目标</option>
+                <option value="lower-rival-score">压低对手得分</option>
+                <option value="raise-own-score">提高我方得分</option>
+                <option value="normal">正常（弱档）</option>
+              </select>
+            </label>
+            <label>
+              <span>对手策略</span>
+              <select id="opponent-strategy" disabled>
+                <option value="win-rate" selected>以胜率为目标</option>
+                <option value="lower-rival-score">压低我方得分</option>
+                <option value="raise-own-score">提高对手自身得分</option>
+                <option value="normal">正常（弱档）</option>
+              </select>
+            </label>
+          </div>
+          <div class="strategy-controls policy-controls">
+            <label><span>双方模拟策略</span>
+              <select id="policy" disabled>
+                <option value="heuristic">启发式基线</option>
+                <option value="model" disabled>训练模型（未载入）</option>
+              </select>
+            </label>
+            <span id="policy-hint">切换策略将重新建立搜索树</span>
+          </div>
+          <div class="search-controls">
+            <button class="button start" id="start" disabled>开始搜索</button>
+            <button class="button stop" id="stop" disabled>停止</button>
+          </div>
+          <details class="tree-options">
+            <summary>探索参数</summary>
+            <label class="hierarchy-option">
+              <input id="hierarchical-search" type="checkbox" checked>
+              分层搜索（双方胜率策略，开局至第 16 手）
+            </label>
+            <div class="strategy-controls">
+              <label><span id="minimum-label">主动作最低样本</span><input id="minimum-samples" type="number" value="16" min="1" max="100000" required></label>
+              <label><span id="exploration-label">主动作强制探索（%）</span><input id="exploration-rate" type="number" value="10" min="0" max="100" step="any" required></label>
+              <label><span>子动作最低样本</span><input id="subaction-minimum" type="number" value="4" min="1" max="100000" required></label>
+              <label><span>子动作强制探索（%）</span><input id="subaction-exploration" type="number" value="15" min="0" max="100" step="any" required></label>
+              <label><span>应手复查预算（%）</span><input id="reply-review-percent" type="number" value="15" min="0" max="100" required></label>
+              <label><span>每个应手的复查目标</span><input id="reply-review-samples" type="number" value="32" min="1" max="100000" required></label>
+            </div>
+            <p id="search-budget"></p>
+            <p id="turn-reuse" hidden></p>
+          </details>
+          <details class="search-archives" id="search-archives" hidden>
+            <summary>搜索存档</summary>
+            <div class="search-archive-controls">
+              <form id="save-search-form">
+                <input id="search-name" type="text" placeholder="搜索名称" aria-label="搜索名称" maxlength="64" required>
+                <button class="button execute" id="save-search" disabled>保存搜索</button>
+              </form>
+              <form id="load-search-form">
+                <select id="search-archive-list" aria-label="已保存的搜索" disabled></select>
+                <button class="button execute" id="load-search" disabled>载入搜索</button>
+              </form>
+              <p id="search-archive-status" role="status" hidden></p>
+            </div>
+          </details>
+          <div class="analysis-stats">
+            <div><span>累计终局模拟</span><strong id="iterations">0</strong></div>
+            <div><span>当前分支数</span><strong id="action-count">0</strong></div>
+          </div>
+          <form class="comparison-controls" id="comparison">
+            <label><span>每个动作的终局样本数</span><input id="samples" type="number" value="160000" required min="1" max="2147483647"></label>
+            <button class="button secondary" id="balance" type="button" disabled>均衡采样</button>
+            <button class="button secondary" id="compare" disabled>补采样</button>
+          </form>
+          <p class="comparison-progress" id="comparison-progress">均衡采样给所有开启的动作追加等量样本，也可勾选动作补采样。</p>
+        </div>
+        <nav class="tree-navigation" aria-label="搜索树路径">
+          <div class="tree-path">
+            <button class="button execute" id="tree-root" disabled>根节点</button>
+            <button class="button execute" id="tree-up" hidden disabled>上一级</button>
+            <span id="tree-trail" title=""></span>
+          </div>
+          <p id="tree-info">点击动作旁的「深入」浏览后续节点。</p>
+          <p id="tree-settlement" hidden></p>
+          <p id="tree-reply" hidden><span id="tree-reply-label">最佳应手下的估计胜率</span>（<span id="tree-reply-seat"></span>）
+            <strong id="tree-reply-value">—</strong><span class="reply-status" id="tree-reply-status"></span>
+            <span class="reply-coverage" id="tree-reply-coverage"></span>
+            <span class="reply-margin"><span id="tree-reply-margin-label">预计终局分差 </span><strong id="tree-reply-margin">—</strong></span>
+          </p>
+          <p id="tree-recommendations" hidden></p>
+        </nav>
+        <div class="tree-columns" id="tree-columns" aria-label="展开的搜索树" tabindex="0">
+          <section class="tree-column current-tree-column" id="current-tree-column" aria-labelledby="current-tree-heading">
+            <h3 class="tree-column-heading" id="current-tree-heading">根节点</h3>
+            <div class="actions-head">
+              <p id="visit-label">访问占比按本节点开启的分支计算</p>
+              <label class="sort-label">排序<select id="sort">
+                <option value="rules">规则顺序</option>
+                <option value="visits">访问占比</option>
+                <option value="margin" selected>平均分差</option>
+                <option value="reply-win-rate">最佳应手胜率</option>
+              </select></label>
+            </div>
+            <div class="placement-filter" id="placement-filter" hidden>
+              <span id="placement-filter-status" role="status"></span>
+              <button class="button execute" id="apply-placement-filter" type="button">仅搜索勾选主行动</button>
+              <button class="button execute" id="clear-placement-filter" type="button" hidden>清除筛选</button>
+            </div>
+            <p id="branch-error" class="branch-error" role="status" hidden></p>
+            <div id="actions" class="actions" aria-label="当前节点的分支"></div>
+          </section>
+        </div>
+      </aside>
+    </div>
+  </main>
+</body>
+</html>

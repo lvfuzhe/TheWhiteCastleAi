@@ -1,0 +1,74 @@
+{
+  "-23": {
+    "positions": "2c2965756d0f7f970a5a6508ead5655bfacc534e4087e29b6dc6fbdcd8d5e73f",
+    "commands": "draft:2 confirm draft:1 confirm place:3:5 principal:gardener garden:1 skip confirm place:8:6 principal:courtier audience climb:0:2 light:0 confirm place:4:4 card-row:0 yard:0 confirm place:2:0 skip confirm place:7:2 card-row:1 skip confirm place:5:7 confirm round-garden:1 tile:2:2 confirm place:13:3 card-row:0 skip confirm place:16:7 confirm place:9:5 principal:courtier audience climb:0:1 light:0 confirm place:17:2 card-row:1 audience climb:1:1 light:2 confirm place:10:1 confirm place:11:6 principal:warrior yard:0 confirm place:18:6 skip confirm place:21:3 card-row:0 skip confirm place:20:5 principal:courtier audience climb:2:5 light:1 resources:0:1:2 confirm place:22:9 confirm place:24:7 confirm place:23:4 card-row:0 skip confirm",
+    "decisions": "3ef2fecfbfd5be27dbf3ba89113102f3d8df1fa658c657de64e8da2a5fb216a4",
+    "scores": "55d3089114b2a8b50b8bea5f8e75a44517b9b9245f09f644fb5f0a2ac3df7de2"
+  },
+  "0": {
+    "positions": "e8cfebf9fb22aa1d8d76ddb72b550c64a35bfac10fbdfb3e8b50c6d39f425f04",
+    "commands": "draft:2 resources:0:1:1 confirm draft:1 confirm place:4:3 card-row:1 garden:3 confirm place:1:5 principal:courtier audience climb:0:3 light:1 confirm place:0:1 card-row:1 confirm place:6:6 principal:courtier skip confirm place:8:13 yard:0 confirm place:3:2 card-row:1 confirm round-garden:3 confirm place:11:0 card-row:2 confirm place:15:13 yard:1 skip confirm place:9:7 confirm place:16:6 principal:warrior skip confirm place:13:2 card-row:1 confirm place:12:4 card-row:1 confirm round-garden:3 confirm place:25:2 card-row:2 confirm place:20:1 card-row:1 confirm place:24:3 stop card-row:0 stop confirm place:26:5 skip confirm place:23:4 card-row:1 stop confirm place:18:11 skip confirm",
+    "decisions": "0648a4f59ec5998b3c7b60d9b0c294eca2f6ad32c457ff9ed0b72242317bf18e",
+    "scores": "4925d566224bb2106d9d157fbedb02930b6803f6bcea1bd26c296e5476689f0f"
+  },
+  "1": {
+    "positions": "365f4b01e826530f4e468567603c6587e673e79c5293ac1619aaa1abc653a7e2",
+    "commands": "draft:0 resources:2:1:0 confirm draft:2 resources:0:2:0 confirm place:5:0 card-row:0 confirm place:4:7 confirm place:1:4 card-row:0 skip confirm place:6:3 card-row:0 confirm place:7:6 skip confirm place:0:2 card-row:0 audience skip confirm place:17:6 principal:courtier skip confirm place:14:3 card-row:1 skip confirm place:15:10 skip confirm place:10:2 skip confirm place:9:7 confirm place:12:7 confirm place:21:5 skip confirm place:22:7 confirm place:20:7 confirm place:18:7 confirm place:25:7 confirm place:19:6 skip confirm",
+    "decisions": "145c3f42fc17ccfdcfd3e7d20ae5d1de4597ce611436117e78375fb9c3aff220",
+    "scores": "d49e71bd08ed56ecb2a0b5666fcd8e37b6f36bc5f270d7c90b9f48169f686d9d"
+  },
+  "1001": {
+    "positions": "ebc1e966b3246eb446aa3ba22b114cd97949b365673528986e5142c6703ef103",
+    "commands": "draft:2 confirm draft:0 confirm place:0:11 yard:0 confirm place:5:7 resource:2 confirm place:6:4 card-row:1 confirm place:2:5 principal:gardener garden:1 confirm place:3:7 resource:2 confirm place:7:1 card-row:0 yard:0 confirm round-garden:1 confirm place:12:4 card-row:0 audience skip confirm place:10:7 resource:2 confirm place:9:0 card-row:0 resource:1 confirm place:15:7 resource:0 confirm place:17:1 skip confirm place:14:6 principal:courtier skip confirm round-garden:1 trade-claim:0:1:0:0 confirm place:26:2 card-row:1 card-row:2 garden:4 tile:1:0 yard:0 confirm place:21:5 skip confirm place:22:12 yard:1 tile:3:1 garden:3 resource:1 confirm place:25:4 card-row:1 confirm place:24:13 yard:0 confirm place:19:1 card-row:1 card-row:2 confirm",
+    "decisions": "fde8f1b89c2d8ac65593e606285ddb352b886d8f623cd224696d060893bb9806",
+    "scores": "895a7b75f147307ad44c32f5448c960b896895ffe60f478a6ff1cf7079fc2e5c"
+  },
+  "190": {
+    "positions": "e9e386655d6e8db7f9500bf8f83fbccc6b773cb3c294c82c316b74f7cb9e1aa8",
+    "commands": "draft:2 resources:1:0:2 confirm draft:0 confirm place:4:12 audience skip confirm place:3:1 card-row:2 confirm place:1:6 principal:courtier skip confirm place:8:10 skip confirm place:7:7 confirm place:5:0 card-row:1 skip confirm place:16:3 card-row:1 confirm place:11:1 card-row:0 resource:0 confirm place:15:2 confirm place:17:7 confirm place:10:11 skip:climb skip confirm place:12:4 card-row:1 skip confirm place:18:5 principal:courtier skip:climb audience confirm place:21:1 card-row:2 confirm place:25:2 card-row:0 card-row:2 confirm place:22:9 audience climb:0:5 light:0 confirm place:24:0 card-row:2 confirm place:19:4 card-row:0 audience skip confirm",
+    "decisions": "fc3e8fb46d108de68445ad9d44921cde1fd309289f1c7c17f6aac5af54d01bbd",
+    "scores": "0b6b88087f128218e7c5f49f816ff0602ae7515b25faa877cd5a328eb1e7f943"
+  },
+  "23456": {
+    "positions": "d08cd5004974cf9e51e66088eb2da53892ce369a0444cccd76458acb0dcd4107",
+    "commands": "draft:2 confirm draft:0 confirm place:0:5 skip confirm place:7:6 skip confirm place:2:1 resource:2 confirm place:6:0 skip confirm place:8:3 card-row:0 confirm place:3:7 confirm place:12:9 yard:0 confirm place:13:3 card-row:1 garden:4 pay audience climb:0:3 light:2 confirm place:14:6 principal:courtier skip confirm place:17:1 skip confirm place:10:4 card-row:0 confirm place:9:5 principal:gardener skip confirm skip-effect:0 confirm place:24:1 card-row:1 skip confirm place:22:0 card-row:2 confirm place:20:7 confirm place:25:7 confirm place:19:4 card-row:0 confirm place:21:3 card-row:1 garden:0 pay skip confirm",
+    "decisions": "c0ddc644500c08d9c210f64246ec7412406d2751b026ef565da4f7aaeea3cf87",
+    "scores": "acc2120a4a27edc3dc6cb8605dc160ceed208507efc5381ed52c2275bf1d4086"
+  },
+  "321": {
+    "positions": "d35771cb494e95eb39416a415465fafb8aa0c14917347700b72ec4671473384a",
+    "commands": "draft:1 confirm draft:0 confirm place:1:7 confirm place:7:4 card-row:0 skip confirm place:6:7 confirm place:0:5 principal:gardener skip confirm place:8:1 card-row:2 confirm place:5:2 card-row:0 skip confirm place:11:0 card-row:2 confirm place:16:5 principal:gardener garden:5 resources:0:2:0 confirm place:9:1 card-row:0 card-row:1 garden:5 resources:0:1:1 confirm place:10:8 yard:1 yard:0 confirm place:17:6 skip confirm place:13:3 card-row:0 confirm round-garden:5 resources:0:2:0 confirm round-garden:5 resources:1:0:1 confirm place:26:5 principal:gardener skip confirm place:25:7 confirm place:18:6 principal:courtier skip confirm place:19:2 card-row:1 card-row:2 confirm place:20:7 confirm place:24:13 garden:3 confirm",
+    "decisions": "4915fdd1b7ca306786597ee2741986511741322163f0ccef1da53926d071290e",
+    "scores": "0b12bb39d47961ea201422e68866c250a40a8832d4daa42f70431138af5b2f20"
+  },
+  "42": {
+    "positions": "56f733770e199e13d6f32cb6a719100bcf54f9d729e55be657d4ccdd89b24521",
+    "commands": "draft:2 resources:2:0:0 confirm draft:1 confirm place:2:5 skip confirm place:0:11 garden:5 confirm place:4:1 skip confirm place:3:6 principal:courtier skip confirm place:8:3 card-row:1 resources:1:2:0 confirm place:1:2 skip confirm round-garden:5 confirm place:14:9 garden:1 confirm place:13:7 confirm place:10:0 skip confirm place:12:7 confirm place:9:2 skip confirm place:16:3 card-row:1 resources:2:1:0 confirm round-garden:1 confirm round-garden:5 confirm place:19:4 card-row:0 confirm place:23:12 garden:0 pay skip confirm place:18:3 card-row:0 yard:3 yard:2 audience skip confirm place:21:2 card-row:2 card-row:1 trade-claim:0:0:0:1 confirm place:20:0 skip confirm place:24:7 trade-claim:1:0:0:0 confirm",
+    "decisions": "93a2789d06e31c0b6ef925f77fa7cd128db9796a0f1e68c31cc36db17f0eba18",
+    "scores": "394b2238a19ddd2443c84c99bb69330f2561b5b1d58814f4a3d4ba5a3decd38a"
+  },
+  "6157": {
+    "positions": "0d94317ad661b278dbd4a9451e03b819f21e4dcd3711148539879e5728b60b01",
+    "commands": "draft:0 resources:1:0:1 confirm draft:2 confirm place:0:7 confirm place:1:7 confirm place:7:4 card-row:0 audience climb:0:2 light:2 confirm place:2:7 confirm place:3:7 confirm place:5:5 skip confirm place:13:4 card-row:1 confirm place:14:6 principal:warrior skip confirm place:17:3 card-row:0 climb:0:4 light:1 audience confirm place:12:9 audience climb:0:3 light:1 confirm place:11:7 confirm place:15:2 card-row:2 confirm place:25:4 card-row:0 skip:climb skip confirm place:24:3 card-row:0 confirm place:26:0 card-row:2 skip confirm place:20:8 confirm place:19:6 principal:warrior skip confirm place:18:1 card-row:0 resource:1 card-row:1 skip confirm",
+    "decisions": "1d7ddaea77efff1a83814aae77831f89eea03a1db2bcc4e555622b0d9c25e09d",
+    "scores": "3433daf59ec4b3cfbce154278f3c54caa11ce4faceed687d626644ef0f47c71c"
+  },
+  "67": {
+    "positions": "b9202c3a8841f4f6a3fd925c6efbd97712f4d5c16848995b4c4440a2f68d4aee",
+    "commands": "draft:2 confirm draft:1 confirm place:4:7 confirm place:6:5 principal:courtier audience skip confirm place:7:4 card-row:1 garden:2 skip confirm place:1:0 card-row:1 confirm place:2:1 card-row:2 confirm place:5:2 skip confirm skip-effect:0 confirm place:11:2 confirm place:10:7 confirm place:9:5 principal:courtier skip confirm place:17:7 confirm place:13:1 skip confirm place:16:7 confirm pay-effect:0 skip confirm place:25:6 principal:courtier skip confirm place:18:3 card-row:0 confirm place:20:11 yard:0 confirm place:22:1 card-row:0 climb:0:1 light:1 skip confirm place:24:0 card-row:0 yard:0 confirm place:21:2 skip confirm",
+    "decisions": "770141f1ac3a33684ce80783dd48a77eef58db718bfb315ecb8bf0b2296836a4",
+    "scores": "e74e5c9578e12985c613cf327ffd6851a7b9d9e5a80a7457ca7a02d715b2dfa7"
+  },
+  "785": {
+    "positions": "aa71fb380acbb16b44adbebe6dd010ef3451da095980286557259b3148f72bc2",
+    "commands": "draft:2 confirm draft:0 resource:0 confirm place:5:5 principal:gardener garden:3 tile:0:1 confirm place:3:7 confirm place:2:3 card-row:0 audience skip confirm place:7:4 card-row:1 garden:3 tile:0:2 confirm place:6:1 card-row:0 resource:1 card-row:1 skip confirm place:0:2 card-row:0 skip confirm round-garden:3 tile:3:1 confirm round-garden:3 tile:1:0 resource:1 confirm place:15:7 confirm place:17:13 skip confirm place:16:1 card-row:0 resource:1 skip confirm place:13:12 skip confirm place:9:4 card-row:0 confirm place:11:7 confirm round-garden:3 tile:2:1 confirm round-garden:3 tile:2:1 confirm place:26:0 card-row:1 confirm place:22:1 card-row:2 confirm place:24:3 card-row:1 cross confirm place:20:5 principal:courtier audience climb:0:2 light:2 confirm place:21:7 confirm place:19:7 confirm",
+    "decisions": "55b7fd40623fcc962399ae79070291adf44dea03c9f6ad8d7753323293433a98",
+    "scores": "b658d877a804529a4b2674bfe2c8b4b9eb97c4b1b6260e25dd044cdd3e051f15"
+  },
+  "94": {
+    "positions": "2ffe93de8918e479967d798bd520fd585e2c4a7521511d982c96e8740e988ee9",
+    "commands": "draft:2 confirm draft:0 confirm place:4:12 skip confirm place:5:6 principal:warrior skip confirm place:8:3 card-row:0 audience skip confirm place:2:8 yard:0 confirm place:7:4 card-row:1 confirm place:6:5 skip confirm place:17:13 skip confirm place:12:1 card-row:1 resource:2 confirm place:11:4 card-row:0 audience skip confirm place:13:9 yard:1 audience climb:0:3 light:2 confirm place:16:3 card-row:0 skip confirm place:15:7 resource:0 confirm place:22:1 card-row:1 resource:2 confirm place:18:7 resource:2 confirm place:23:9 confirm place:26:4 card-row:1 confirm place:19:6 stop principal:courtier climb:0:5 light:1 stop skip confirm place:24:3 card-row:0 skip confirm",
+    "decisions": "b1ec8e97f1a62b502e619d9e2a74836b4a85bf7d1ffe966c92c50badea9e9a68",
+    "scores": "cee8db7174e7f0c4428081e72499514d5ffb27c3fa30a6df6ef106b6a2faaa66"
+  }
+}

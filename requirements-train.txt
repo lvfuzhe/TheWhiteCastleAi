@@ -1,0 +1,3 @@
+# CPU training on Python 3.12. The server itself has no third-party dependencies.
+torch>=2.2,<3
+numpy>=1.26,<3

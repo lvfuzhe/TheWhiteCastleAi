@@ -1,0 +1,10 @@
+.venv/
+.env312/
+.local/
+__pycache__/
+*.py[cod]
+UserSettings/
+models/*
+!models/duel.json
+.pytest_cache/
+.ruff_cache/

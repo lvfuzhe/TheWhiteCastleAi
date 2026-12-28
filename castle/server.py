@@ -1,0 +1,216 @@
+"""Loopback-only HTTP and NDJSON server, using only the Python standard library."""
+
+import argparse
+import ctypes
+import json
+import os
+import shutil
+import sys
+import traceback
+from contextlib import closing
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from .bga import Login
+from .policy import MODEL
+from .storage import DEFAULT_DIR
+from .workspace import Workspace
+
+WEB = Path(__file__).resolve().parent.parent / "web"
+MEDIA = {
+    ".js": "text/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".html": "text/html; charset=utf-8",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+}
+GET = {"catalog", "memory", "position", "policy", "configurations", "search/archives", "bga/login"}
+POST = {
+    "setup",
+    "position",
+    "position/stage",
+    "configurations",
+    "configurations/load",
+    "tree",
+    "tree/branch",
+    "tree/branch/close-below",
+    "tree/placement-filter",
+    "tree/roll",
+    "search",
+    "search/stop",
+    "compare",
+    "search/archives",
+    "search/archives/load",
+    "bga/login/remember",
+    "bga/login/forget",
+    "bga/import",
+}
+
+
+def memory():
+    if os.name == "nt":
+
+        class Counters(ctypes.Structure):
+            _fields_ = [
+                ("size", ctypes.c_uint32),
+                ("faults", ctypes.c_uint32),
+                ("peak", ctypes.c_size_t),
+                ("working", ctypes.c_size_t),
+                ("other", ctypes.c_size_t * 6),
+            ]
+
+        counters = Counters()
+        counters.size = ctypes.sizeof(counters)
+        handle = ctypes.c_void_p(ctypes.windll.kernel32.GetCurrentProcess())
+        if ctypes.windll.psapi.GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.size):
+            return counters.working
+        raise OSError("GetProcessMemoryInfo failed")
+    if sys.platform.startswith("linux"):
+        return int(Path("/proc/self/statm").read_text().split()[1]) * os.sysconf("SC_PAGE_SIZE")
+    import resource
+
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+
+
+def encode(data):
+    return json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_request(self, code="-", size="-"):
+        # Avoid logging import links, player names and form values.
+        if isinstance(code, int) and code >= 500:
+            self.log_message("HTTP %d", code)
+
+    def headers_for(self, status, content_type, length=None):
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cache-Control", "no-store" if "json" in content_type else "no-cache")
+        if length is not None:
+            self.send_header("Content-Length", str(length))
+        self.end_headers()
+
+    def respond(self, data, status=200):
+        body = b"" if data is None else encode(data)
+        self.headers_for(204 if data is None else status, "application/json; charset=utf-8", len(body))
+        self.wfile.write(body)
+
+    def static(self, path):
+        target = (WEB / (path.lstrip("/") or "index.html")).resolve()
+        if not target.is_relative_to(WEB) or not target.is_file() or target.suffix not in MEDIA:
+            self.send_error(404)
+            return
+        with target.open("rb") as f:
+            self.headers_for(200, MEDIA[target.suffix], target.stat().st_size)
+            shutil.copyfileobj(f, self.wfile)
+
+    def stream(self, frames):
+        try:
+            with closing(frames):
+                first = next(frames)
+                self.headers_for(200, "application/x-ndjson; charset=utf-8")
+                self.write_frame(first)
+                for frame in frames:
+                    self.write_frame(frame)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            return
+        except Exception:  # noqa: BLE001 - a failed stream must release the job and send a final frame
+            traceback.print_exc()
+            if "first" not in locals():
+                self.headers_for(200, "application/x-ndjson; charset=utf-8")
+            self.write_frame({"status": "error", "error": "分析中断。详情见本机服务日志。"})
+
+    def write_frame(self, frame):
+        self.wfile.write(encode(frame) + b"\n")
+        self.wfile.flush()
+
+    def dispatch(self, post):
+        host = self.headers.get("Host", "").lower()
+        port = self.server.server_port
+        hosts = {f"localhost:{port}", f"127.0.0.1:{port}"}
+        if port == 80:
+            hosts.update(("localhost", "127.0.0.1"))
+        if host not in hosts or self.headers.get("Origin", "http://" + host).lower() != "http://" + host:
+            self.respond({"error": "仅允许本机同源访问。"}, 403)
+            return
+        path = urlsplit(self.path).path
+        if not post and not path.startswith("/api/"):
+            self.static(path)
+            return
+        op = path.removeprefix("/api/")
+        if op not in (POST if post else GET):
+            self.respond({"error": "未知接口。"}, 404)
+            return
+        data = None
+        if post:
+            size = int(self.headers.get("Content-Length", 0))
+            if size > 1024 * 1024 or size < 0:
+                self.respond({"error": "请求过大。"}, 413)
+                return
+            data = json.loads(self.rfile.read(size)) if size else {}
+            if not isinstance(data, dict):
+                raise ValueError("请求应为 JSON 对象。")
+        ws = self.server.workspace
+        if op in ("search", "compare"):
+            self.stream(ws.start(data, op == "compare"))
+        elif op == "memory":
+            self.respond({"workingSetBytes": memory()})
+        elif op == "bga/import":
+            with ws.lock:
+                ws.idle(data)
+            table, seed, state = self.server.login.read(data)
+            with ws.lock:
+                ws.idle(data)
+                position = ws.replace(state)
+            self.respond({"table": table, "seed": seed, "position": position})
+        elif op.startswith("bga/login"):
+            self.respond(self.server.login.status(op, data))
+        else:
+            self.respond(ws.handle(op, data))
+
+    def do_GET(self):
+        try:
+            self.dispatch(self.command == "POST")
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            return
+        except (
+            KeyError,
+            IndexError,
+            TypeError,
+            AttributeError,
+            OverflowError,
+            StopIteration,
+            json.JSONDecodeError,
+            UnicodeError,
+        ):
+            self.respond({"error": "局面或请求参数不完整，请检查后重试。"}, 400)
+        except ValueError as exc:
+            self.respond({"error": str(exc)}, 400)
+        except Exception:  # noqa: BLE001 - keep internal exceptions out of HTTP responses
+            traceback.print_exc()
+            self.respond({"error": "本机服务发生错误，请查看日志。"}, 500)
+
+    do_POST = do_GET
+
+
+def create_server(port=5077, directory=DEFAULT_DIR, model=MODEL):
+    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    server.workspace = Workspace(directory, model)
+    server.login = Login()
+    return server
+
+
+def main():
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--port", type=int, default=5077)
+    cli.add_argument("--data-dir", type=Path, default=DEFAULT_DIR)
+    cli.add_argument("--model", type=Path, default=MODEL)
+    args = cli.parse_args()
+    with create_server(args.port, args.data_dir, args.model) as server:
+        print(f"http://127.0.0.1:{server.server_port}", flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
