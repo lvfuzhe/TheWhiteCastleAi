@@ -39,6 +39,8 @@ class HttpTests(unittest.TestCase):
             ("/api/memory", "application/json"),
             ("/api/training", "application/json"),
             ("/training.js", "text/javascript"),
+            ("/samples.js", "text/javascript"),
+            ("/api/samples", "application/json"),
         ]:
             with self.fetch(p) as response:
                 self.assertEqual(response.headers.get_content_type(), content)
@@ -54,6 +56,21 @@ class HttpTests(unittest.TestCase):
             failure.exception.close()
         with self.assertRaises(HTTPError) as failure:
             self.fetch("/api/setup", {"seed": 42, "hand": 19})
+        self.assertEqual(failure.exception.code, 400)
+        failure.exception.close()
+
+    def test_offline_exchange(self):
+        with self.fetch("/api/samples", {"enabled": False}) as response:
+            self.assertFalse(json.load(response)["enabled"])
+        with self.fetch("/api/samples", {"enabled": True}) as response:
+            self.assertTrue(json.load(response)["enabled"])
+        with self.fetch("/api/samples/export") as response:
+            self.assertEqual(response.headers.get_content_type(), "application/gzip")
+            package = response.read()
+        with urlopen(Request(self.base + "/api/samples/merge", package), timeout=10) as response:
+            self.assertEqual(json.load(response)["changed"], 0)
+        with self.assertRaises(HTTPError) as failure:
+            urlopen(Request(self.base + "/api/samples/merge", package[:-3]), timeout=10)
         self.assertEqual(failure.exception.code, 400)
         failure.exception.close()
 

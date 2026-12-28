@@ -245,6 +245,8 @@ class Search(Tree):
         line = []
         for i in range(len(path) - 1, -1, -1):
             node, e = path[i]
+            if i < trail_length:
+                node.biased = True
             node.stats.add(value)
             e.visits += 1
             if mode == "verify":
@@ -305,6 +307,8 @@ class Search(Tree):
                     if time.monotonic() >= next_frame and len(batch) < len(group):
                         yield "running", completed
                         next_frame = time.monotonic() + 0.25
+                if target is not None:
+                    focus.biased = True
                 for sample in batch:
                     self.commit(len(trail), sample)
                 completed += len(batch)

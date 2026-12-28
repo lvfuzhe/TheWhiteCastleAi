@@ -1,9 +1,12 @@
 """A single local analysis session shared between browser tabs."""
 
+import sqlite3
 from threading import Event, RLock
 
 from . import editor
 from .catalog import catalog
+from .collector import collect
+from .dataset import Dataset
 from .history import read_history, run_directory
 from .policy import BASELINE, MODEL, Policy
 from .report import describe
@@ -18,6 +21,10 @@ class Workspace:
     def __init__(self, directory=DEFAULT_DIR, model=MODEL):
         self.lock = RLock()
         self.store = Store(directory)
+        self.samples = Dataset(self.store.root / "samples.sqlite3")
+        self.pause_file = self.store.root / "collection.paused"
+        self.collecting = not self.pause_file.exists()
+        self.collection_error = None
         self.model = model
         self.root = generate(42, 1)
         self.tree = None
@@ -71,10 +78,44 @@ class Workspace:
             node = tree.follow(node, edge)
         elif op:
             tree.change(node, trail, op, data)
+        was_exact = node.exact
         pending = tree.solve(node, trail)
+        if node.exact and not was_exact:
+            self.capture(tree, node)
         return describe(tree, node, trail, opts, self.revision, pending)
 
+    def capture(self, tree, focus):
+        if not self.collecting:
+            return
+        try:
+            self.samples.add(collect(tree, focus))
+            self.collection_error = None
+        except (
+            ValueError,
+            KeyError,
+            IndexError,
+            TypeError,
+            AttributeError,
+            OverflowError,
+            OSError,
+            sqlite3.Error,
+        ) as exc:
+            # A locked library or invalid edited position must not interrupt the search.
+            self.collection_error = str(exc)
+
     def handle(self, path, data=None):
+        if path == "samples":
+            if data is not None:
+                with self.lock:
+                    check(type(data.get("enabled")) is bool, "请选择是否采集。")
+                    if data["enabled"]:
+                        self.pause_file.unlink(missing_ok=True)
+                    else:
+                        self.store.root.mkdir(parents=True, exist_ok=True)
+                        self.pause_file.touch()
+                    self.collecting = data["enabled"]
+            return {**self.samples.stats(), "enabled": self.collecting, "error": self.collection_error}
+
         if path == "training":
             run = run_directory(self.model)
             return {"model": self.model.name, "rows": read_history(run)}
@@ -163,8 +204,12 @@ class Workspace:
 
     def frames(self, tree, job, opts, stop):
         focus, trail, _, target = job
+        last = done = 0
         try:
             for status, done in tree.run(job, opts, stop):
+                if done - last >= 2048 or (status != "running" and done > last):
+                    self.capture(tree, focus)
+                    last = done
                 frame = {
                     "status": status,
                     "iterations": tree.root.stats.n,
@@ -177,4 +222,8 @@ class Workspace:
                 yield frame
         finally:
             stop.set()
-            self.release(stop)
+            try:
+                if done > last:
+                    self.capture(tree, focus)
+            finally:
+                self.release(stop)

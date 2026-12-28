@@ -14,10 +14,13 @@ from torch.nn import functional as F
 from torch.nn.utils.rnn import pad_sequence
 
 from .arena import Arena
+from .dataset import Dataset, action_key, restore_state
 from .history import games_at, read_history
-from .neural import FORMAT, Network, NeuralPolicy, batch
+from .neural import FORMAT, MARGIN_SCALE, SCORE_SCALE, Network, NeuralPolicy, batch, observe
 from .policy import Policy
 from .state import check
+from .storage import DEFAULT_DIR
+from .tree import decision_moves
 
 
 def pack(samples):
@@ -50,18 +53,36 @@ def unpack(data):
     )
 
 
+def training_example(row):
+    state = restore_state(row["state"])
+    moves = decision_moves(state)
+    counts = np.array([row["counts"][action_key(m)] for m in moves], dtype=np.float32)
+    label = None
+    if row["value"] is not None:
+        win, own, rival = row["value"]
+        label = np.array(
+            [win, (own - rival) / MARGIN_SCALE, (own + rival) / (2 * SCORE_SCALE) - 0.5], dtype=np.float32
+        )
+    return (*observe(state, moves), counts / counts.sum(), label)
+
+
 def update(net, optimizer, samples):
     inputs = batch([row[:3] for row in samples])
     pi = pad_sequence([torch.from_numpy(row[3]) for row in samples], batch_first=True)
-    labels = torch.from_numpy(np.stack([row[4] for row in samples]))
+    # PUCT visit counts supervise only the policy. Never invent outcomes from network estimates.
+    supervised = [i for i, row in enumerate(samples) if row[4] is not None]
     logits, values = net(*inputs)
     # Avoid 0 * -inf on padded actions. A legal but unexplored action stays in the denominator.
     logp = logits.log_softmax(1).masked_fill(~inputs[-1], 0)
     policy = -(pi * logp).sum(1).mean()
-    win = F.binary_cross_entropy_with_logits(values[:, 0], labels[:, 0])
-    margin = F.smooth_l1_loss(values[:, 1], labels[:, 1])
-    score = F.smooth_l1_loss(values[:, 2], labels[:, 2])
-    loss = policy + win + 0.25 * margin + 0.1 * score
+    loss = policy
+    if supervised:
+        labels = torch.from_numpy(np.stack([samples[i][4] for i in supervised]))
+        values = values[supervised]
+        win = F.binary_cross_entropy_with_logits(values[:, 0], labels[:, 0])
+        margin = F.smooth_l1_loss(values[:, 1], labels[:, 1])
+        score = F.smooth_l1_loss(values[:, 2], labels[:, 2])
+        loss = loss + win + 0.25 * margin + 0.1 * score
     optimizer.zero_grad(set_to_none=True)
     loss.backward()
     torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0, error_if_nonfinite=True)
@@ -116,6 +137,8 @@ def train(args):
     replay = deque(maxlen=args.capacity)
     epoch = best_epoch = total = best_total = 0
     rows = []
+    library = Dataset(getattr(args, "samples", DEFAULT_DIR / "samples.sqlite3"))
+    share = getattr(args, "sample_share", 0)
     seed = args.seed
     if args.resume:
         check(checkpoint.is_file(), "未找到 checkpoint.pt，请检查 --run 指定的续训目录。")
@@ -161,10 +184,19 @@ def train(args):
             net.train()
             pool = list(replay)
             updates = args.updates or math.ceil(decisions / args.batch_size)
-            losses = [
-                update(net, optimizer, rng.sample(pool, min(args.batch_size, len(pool))))
-                for _ in range(updates)
-            ]
+            size = min(args.batch_size, len(pool))
+            quota = min(size - 1, int(size * share))
+            # At most once per position per epoch, even when very few user games are available.
+            extra = (
+                list(library.records(limit=quota * updates, rng=random.Random(f"samples:{seed}:{epoch}")))
+                if quota
+                else []
+            )
+            losses = []
+            for index in range(updates):
+                examples = [training_example(row) for row in extra[index::updates]]
+                examples.extend(rng.sample(pool, size - len(examples)))
+                losses.append(update(net, optimizer, examples))
             net.eval()
             start = 2**30 + rng.randrange(2**30 - args.eval_games)
             stats = arena.evaluate(range(start, start + args.eval_games), args.simulations)
@@ -187,6 +219,8 @@ def train(args):
                 simulations=args.simulations,
                 decisions=decisions,
                 replay=len(replay),
+                searchSamples=len(extra),
+                exactSamples=sum(row["value"] is not None for row in extra),
                 updates=updates,
                 loss=sum(losses) / updates,
                 evalStart=start,
@@ -225,6 +259,13 @@ def parse_args(argv=None):
         "--preset", choices=["10k"], help="larger training batches for the 10,000-game experiment"
     )
     parser.add_argument("--run", type=Path, default=Path("models/puct"))
+    parser.add_argument("--samples", type=Path, default=DEFAULT_DIR / "samples.sqlite3")
+    parser.add_argument(
+        "--sample-share",
+        type=float,
+        default=0.2,
+        help="maximum local search fraction per batch, 0 disables mixing",
+    )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--resume", action="store_true")
     mode.add_argument("--evaluate", type=Path, metavar="MODEL")
@@ -259,6 +300,7 @@ def parse_args(argv=None):
             setattr(args, key, extended if args.preset else small)
     if (
         min(args.games, args.epochs, args.eval_games, args.workers, args.capacity, args.batch_size) < 1
+        or not 0 <= args.sample_share < 1
         or args.updates < 0
         or args.simulations < (0 if args.evaluate else 1)
         or not 0 <= args.seed < 2**30 - args.eval_games

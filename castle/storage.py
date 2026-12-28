@@ -142,6 +142,9 @@ class Legacy:
 
 
 def checkpoint(tree):
+    if tree.sample_source is None:
+        tree.sample_source = uuid.uuid4().hex
+
     def capture(node):
         if node.legacy:
             return node.legacy
@@ -166,12 +169,15 @@ def checkpoint(tree):
             "edges": edges,
             "proof": [node.value, node.best.link if node.best else None] if node.certificate else None,
             "restricted": node.restricted,
+            "biased": node.biased,
             "streak": node.streak,
             "trials": [[list(cmds), n] for cmds, n in node.trials.items()],
         }
 
     return {
         "root": capture(tree.root),
+        "sampleSource": tree.sample_source,
+        "modified": tree.modified,
         "serial": tree.serial,
         "rng": tree.rng.getstate(),
         "filters": [[list(k), list(v)] for k, v in tree.filters.items()],
@@ -187,6 +193,8 @@ def restore(s, saved):
     if policy is not BASELINE:
         policy.info = cp.get("modelInfo")
     tree = Search(s, goals(saved["settings"]), policy)
+    tree.sample_source = cp.get("sampleSource")
+    tree.modified = cp.get("modified", True)
     legacy = cp if "nodes" in cp else cp.get("legacy")
     if legacy:
         tree.legacy = Legacy(legacy)
@@ -228,6 +236,7 @@ def restore(s, saved):
                 read(tree.follow(node, e), target)
         check(not original and (node.kind != "decision" or tree.allowed(node)), "搜索存档动作与规则不符。")
         node.restricted = record.get("restricted", False)
+        node.biased = record.get("biased", True)
         if record.get("proof"):
             value, link = record["proof"]
             node.certificate = node.exact = True

@@ -1,6 +1,7 @@
 import { artUrl, diceAsset, element, picture, seatNames } from './ui.js';
 import { renderTreeColumns, treeNodeLabel } from './tree-columns.js';
 import { setWorkspacePanelAvailable, showWorkspacePanel } from './workspace-tabs.js';
+import './samples.js';
 import { showModel } from './training.js';
 import { renderTable } from './table.js';
 
