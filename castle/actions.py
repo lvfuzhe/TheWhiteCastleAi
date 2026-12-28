@@ -1,5 +1,7 @@
 """Legal action generation for the editor and the training environment."""
 
+from collections import Counter
+from functools import cache
 from typing import NamedTuple
 
 from .catalog import (
@@ -111,6 +113,53 @@ def tile(e):
     return underlying(e).kind.startswith("tile-") and underlying(e).kind != "tile-color"
 
 
+def scroll_rewards(e):
+    """Keep printed symbols such as lantern and well independent of the current board."""
+    gains = [0] * (ANY + 1)
+    symbols = Counter()
+
+    def add(part):
+        if part.kind == "all":
+            for child in part.children:
+                add(child)
+        elif part.kind == "gain":
+            gains[part.arg] += part.amount
+        else:
+            symbols[part] += 1
+
+    add(e)
+    return gains, symbols
+
+
+@cache
+def scroll_covers(a, b):
+    """Can scroll a match every allocation of b without a higher activation cost?"""
+    if a.kind == "pay" and (b.kind != "pay" or a.arg != b.arg or a.amount > b.amount):
+        return False
+    gains, symbols = scroll_rewards(underlying(a))
+    other, required = scroll_rewards(underlying(b))
+    if not symbols >= required:
+        return False
+    if any(gains[i] < other[i] for i in range(COIN, ANY)):
+        return False
+    spare = gains[ANY] - other[ANY]
+    if spare < 0:
+        # All the unmatched wild resources could go to any one of the three tracks.
+        return all(gains[i] + spare >= other[i] for i in range(3))
+    return sum(max(0, other[i] - gains[i]) for i in range(3)) <= spare
+
+
+def preferred_tiles(rows):
+    """Compare alternatives of one tile trigger, which all share the source cost."""
+    choices = {}
+    for e, location in rows:
+        if any(scroll_covers(other, e) for other in choices):
+            continue
+        choices = {other: loc for other, loc in choices.items() if not scroll_covers(e, other)}
+        choices[e] = location
+    return choices.items()
+
+
 def task_actions(s, simple, collapse_cards):
     p = s.current
     t = s.tasks[0]
@@ -131,9 +180,7 @@ def task_actions(s, simple, collapse_cards):
         costs = [(x.arg, x.amount) for x in (source, e) if x and x.kind == "pay"]
         paid(cmd, prefix + describe(e), asset, *costs)
 
-    def tiles(source, cmd):
-        kind = underlying(source).kind
-        seen = set()
+    def tile_rows(kind):
         for room, card_id in enumerate(s.rooms):
             if not card_id:
                 continue
@@ -146,10 +193,14 @@ def task_actions(s, simple, collapse_cards):
                     "tile-" + color,
                 ):
                     continue
-                if collapse_cards and e in seen:
-                    continue
-                seen.add(e)
-                effect(f"{cmd}:{room}:{j}", e, card.asset, source, f"房间 {room + 1} · ")
+                yield e, (room, j, card)
+
+    def tiles(source, cmd):
+        rows = tile_rows(underlying(source).kind)
+        if collapse_cards:
+            rows = preferred_tiles(rows)
+        for e, (room, j, card) in rows:
+            effect(f"{cmd}:{room}:{j}", e, card.asset, source, f"房间 {room + 1} · ")
 
     if k == "card-actions":
         for row in children:

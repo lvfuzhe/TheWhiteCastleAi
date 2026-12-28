@@ -68,7 +68,9 @@ def view(s, revision):
         "players": players,
         "heronLeader": int(s.players[0].influenceStamp <= s.players[1].influenceStamp),
         "table": table,
-        "actions": [{"id": m.id, "label": label(s, m), "asset": m.asset} for m in actions(s)],
+        "actions": [
+            {"id": m.id, "label": label(s, m), "asset": m.asset} for m in actions(s, collapse_cards=True)
+        ],
         "pendingGardeners": pending(s),
         "seatNames": [p.name for p in s.players],
         "waitingForRoll": s.roll,
