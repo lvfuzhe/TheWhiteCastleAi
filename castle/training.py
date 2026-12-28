@@ -11,6 +11,7 @@ from uuid import uuid4
 
 from .devices import DEVICES, available
 from .history import model_version, read_history
+from .presets import TEN_K
 from .state import check
 
 RUN, PAUSE, FINISH, STOP = range(4)
@@ -19,15 +20,15 @@ PARAMETERS = {
     "device": ("--device", "auto", None, None),
     "inferenceDevice": ("--inference-device", "auto", None, None),
     "epochs": ("--epochs", 1, 1, 500),
-    "games": ("--games", 8, 1, 10000),
-    "simulations": ("--simulations", 8, 1, 4096),
-    "workers": ("--workers", 2, 1, 32),
-    "evalGames": ("--eval-games", 4, 1, 1000),
+    "games": ("--games", TEN_K["games"], 1, 10000),
+    "simulations": ("--simulations", TEN_K["simulations"], 1, 4096),
+    "workers": ("--workers", TEN_K["workers"], 1, 32),
+    "evalGames": ("--eval-games", TEN_K["eval_games"], 1, 1000),
     "samplePercent": ("--sample-share", 20, 0, 99),
-    "batchSize": ("--batch-size", 128, 1, 2048),
-    "capacity": ("--capacity", 8192, 1, 262144),
-    "updates": ("--updates", 0, 0, 10000),
-    "lr": ("--lr", None, 0, 0.1),
+    "batchSize": ("--batch-size", TEN_K["batch_size"], 1, 2048),
+    "capacity": ("--capacity", TEN_K["capacity"], 1, 262144),
+    "updates": ("--updates", TEN_K["updates"], 0, 10000),
+    "lr": ("--lr", TEN_K["lr"], 0, 0.1),
 }
 
 
@@ -101,16 +102,8 @@ class Training:
         self.closing = False
 
     @staticmethod
-    def defaults(last):
-        values = {key: spec[1] for key, spec in PARAMETERS.items()}
-        if last:
-            for key in ("games", "simulations", "workers", "batchSize", "capacity"):
-                if key in last:
-                    values[key] = last[key]
-            values["evalGames"] = last.get("evalGames", last.get("baseline", {}).get("games", 8) // 2)
-            values["updates"] = last.get("requestedUpdates", 0)
-            values["samplePercent"] = round(last.get("sampleShare", 0.2) * 100)
-        return values
+    def defaults():
+        return {key: spec[1] for key, spec in PARAMETERS.items()}
 
     def status(self):
         with self.lock:
@@ -131,7 +124,7 @@ class Training:
                 "id": self.job_id,
                 "state": self.state,
                 "active": self.monitor is not None,
-                "settings": self.settings or self.defaults(last),
+                "settings": self.settings or self.defaults(),
                 "progress": self.progress,
                 "error": self.error,
                 "unavailable": reason,
@@ -149,7 +142,7 @@ class Training:
             check(not current["unavailable"], current["unavailable"])
             check(data.get("resume") is current["checkpoint"], "检查点已变化，请刷新后重试。")
             validate(data["settings"])
-            settings = current["settings"] | data["settings"]
+            settings = self.defaults() | data["settings"]
             validate(settings)
             argv = ["--run", str(self.run), "--samples", str(self.samples)]
             argv += ["--resume"] if data["resume"] else ["--initial-model", str(self.initial)]

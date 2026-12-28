@@ -1,4 +1,4 @@
-import { deviceOptions, performanceText } from './devices.js';
+import { performanceText } from './devices.js';
 
 const byId = id => document.getElementById(id);
 const count = n => n == null ? '—' : n.toLocaleString('zh-CN');
@@ -10,12 +10,6 @@ const states = {
 const stages = {
   play: ['自博弈', '局'], update: ['网络更新', '次'], baseline: ['对基线评测', '组'],
   champion: ['晋级评测', '组'], save: ['保存检查点', '次'], saved: ['已保存', '次']
-};
-const presets = {
-  small: { epochs: 1, games: 8, simulations: 8, workers: 2, evalGames: 4, samplePercent: 20,
-    lr: null, capacity: 8192, batchSize: 128, updates: 0 },
-  large: { epochs: 1, games: 200, simulations: 32, workers: 4, evalGames: 64, samplePercent: 20,
-    lr: 0.0001, capacity: 65536, batchSize: 256, updates: 128 }
 };
 
 async function request(path, body) {
@@ -31,9 +25,7 @@ export function initTraining(refreshHistory) {
   const panel = byId('training-panel');
   const form = byId('training-form');
   const fields = byId('job-settings');
-  const inputs = [...fields.querySelectorAll('input')];
-  const trainingDevice = byId('job-device');
-  const inferenceDevice = byId('job-inference');
+  const games = form.elements.games;
   const start = byId('job-start'), pause = byId('job-pause');
   const finish = byId('job-finish'), stop = byId('job-stop');
   const progress = byId('job-progress');
@@ -46,24 +38,11 @@ export function initTraining(refreshHistory) {
     error.hidden = !message;
   }
 
-  function settings() {
-    const values = Object.fromEntries(inputs.map(input => [input.name, input.value === '' ? null : input.valueAsNumber]));
-    return { ...values, device: trainingDevice.value, inferenceDevice: inferenceDevice.value };
-  }
-
   function budget() {
-    const { games, epochs, evalGames } = settings();
-    const text = games && epochs && evalGames
-      ? '计划自博弈 ' + count(games * epochs) + ' 局 · 换座评测 ' + count(4 * evalGames * epochs) + ' 局'
-      : '请填写完整的训练参数';
+    const text = games.value && games.validity.valid
+      ? '本轮自博弈 ' + count(games.valueAsNumber) + ' 局'
+      : '请填写 1 到 10,000 之间的整数';
     byId('job-budget').textContent = text + (usable == null ? '' : ' · 可用手动样本 ' + count(usable) + ' 个');
-    const lr = form.elements.lr;
-    lr.setCustomValidity(lr.value !== '' && lr.valueAsNumber <= 0 ? '学习率必须为正数，也可以留空。' : '');
-  }
-
-  function fill(values) {
-    for (const input of inputs) input.value = values[input.name] ?? '';
-    budget();
   }
 
   function controls() {
@@ -85,13 +64,7 @@ export function initTraining(refreshHistory) {
   function render(next) {
     // Polls must not overwrite a new configuration being edited after a run.
     if (!job || job.id !== next.id || (next.active && !job.active)) {
-      deviceOptions(trainingDevice, next.devices, next.settings.device);
-      deviceOptions(inferenceDevice, next.devices, next.settings.inferenceDevice);
-      fill(next.settings);
-    }
-    if (next.state === 'stopped' && next.progress && job?.state !== 'stopped') {
-      const completed = next.progress.round - (next.progress.stage === 'saved' ? 0 : 1);
-      form.elements.epochs.value = Math.max(1, next.settings.epochs - completed);
+      games.value = next.settings.games;
       budget();
     }
     const saved = job?.active && (!next.active || (next.progress?.round ?? 0) > (job.progress?.round ?? 1));
@@ -130,12 +103,12 @@ export function initTraining(refreshHistory) {
       paused: '本轮进度保留在内存中，点击继续训练即可恢复。请保持本机服务运行。',
       finishing: '完成当前轮的评测并保存检查点后停止，不再开始下一轮。',
       stopping: '等待正在计算的任务结束，已保存的检查点会保留。',
-      stopped: p?.stage === 'saved' ? '本轮已保存。可修改参数后继续训练。'
+      stopped: p?.stage === 'saved' ? '本轮已保存。可调整局数后继续训练。'
         : '已放弃本轮未保存的进度。' + (job.checkpoint ? '下次从最近的检查点继续。' : '下次从初始权重重新开始。'),
       completed: '本次训练已保存。可在右侧选择最新或晋级模型，载入后用于搜索。'
     };
     byId('job-hint').textContent = hints[job.state] ??
-      '每组换座打两局，分别对阵基线和晋级模型。每轮自动读取样本库，手动样本上限设为 0 可关闭混合。';
+      '使用 10k 预设，每次运行一轮，自动混入手动样本，评测后保存。';
     showError(job.error || job.unavailable);
     controls();
     if (saved) {
@@ -190,16 +163,11 @@ export function initTraining(refreshHistory) {
   }
 
   form.addEventListener('input', budget);
-  form.addEventListener('invalid', event => {
-    const details = event.target.closest('details');
-    if (details) details.open = true;
-  }, true);
   form.addEventListener('submit', event => {
     event.preventDefault();
     if (!job || job.active || start.disabled) return;
-    send('start', { resume: job.checkpoint, settings: settings() });
+    send('start', { resume: job.checkpoint, settings: { games: games.valueAsNumber } });
   });
-  for (const name of Object.keys(presets)) byId('job-' + name).addEventListener('click', () => fill(presets[name]));
   pause.addEventListener('click', () => send(job.state === 'paused' ? 'resume' : 'pause'));
   finish.addEventListener('click', () => send('finish'));
   stop.addEventListener('click', () => {

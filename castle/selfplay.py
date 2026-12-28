@@ -21,6 +21,7 @@ from .devices import DEVICES, fallback, resolve
 from .history import games_at, read_history
 from .neural import FORMAT, MARGIN_SCALE, SCORE_SCALE, Network, NeuralPolicy, batch, observe
 from .policy import Policy
+from .presets import SMALL, TEN_K
 from .search import margin_weight
 from .state import check
 from .storage import DEFAULT_DIR
@@ -433,20 +434,10 @@ def parse_args(argv=None):
     args = parser.parse_args(argv)
     if args.preset and args.evaluate:
         parser.error("--preset 只用于训练。")
-    defaults = {
-        # Small local run / staged 10k experiment. Neither preset starts multiple epochs by default.
-        "games": (8, 200),
-        "workers": (2, 4),
-        "simulations": (8, 32),
-        "eval_games": (4, 64),
-        "capacity": (8192, 65536),
-        "batch_size": (128, 256),
-        "updates": (0, 128),
-        "lr": (None, 0.0001),
-    }
-    for key, (small, extended) in defaults.items():
+    defaults = TEN_K if args.preset else SMALL
+    for key, value in defaults.items():
         if getattr(args, key) is None:
-            setattr(args, key, extended if args.preset else small)
+            setattr(args, key, value)
     if args.compare_margin and (
         not args.evaluate or args.opponent or not args.margin_weight or not args.simulations
     ):

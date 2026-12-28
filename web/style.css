@@ -335,13 +335,8 @@ fieldset { border: 0; margin: 0; padding: 0; min-inline-size: 0; }
 #job-progress::-webkit-progress-bar { background: #535947; }
 #job-progress::-webkit-progress-value { background: var(--gold); }
 #job-progress::-moz-progress-bar { background: var(--gold); }
-#job-settings .training-heading { font-size: .9rem; }
-.job-presets, .job-actions { display: flex; flex-wrap: wrap; gap: 7px; }
-.job-presets .button { padding: 3px 10px; min-height: 28px; font-size: .78rem; font-weight: 500; }
-.job-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 12px; margin-top: 10px; }
-.job-fields label { min-width: 0; }
-#job-advanced { font-size: .84rem; margin-top: 12px; }
-#job-advanced .job-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+#job-settings label { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 12px; }
+.job-actions { display: flex; flex-wrap: wrap; gap: 7px; }
 #training-panel #job-budget { color: #355842; padding: 8px 10px; background: #edf1e6; border-radius: 5px; margin: 11px 0; }
 .job-actions .button { flex: 1; min-height: 39px; }
 #job-start, #job-pause[data-resume="true"] { background: var(--dark); color: var(--gold); }
@@ -351,11 +346,9 @@ fieldset { border: 0; margin: 0; padding: 0; min-inline-size: 0; }
 #training-panel #job-error { color: var(--red); }
 .training-history-title { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 14px; }
 @container workspace-editor (max-width: 480px) {
-  .job-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .job-actions .button { padding-inline: 7px; }
 }
 
-.job-fields.job-devices { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 #training-panel #job-performance { color: #276049; margin: -6px 0 13px; font-variant-numeric: tabular-nums; }
 #training-panel #job-device-warning { color: var(--red); }
 #search-performance { color: #b8d2ae; margin-top: 4px; font-size: .8rem; overflow-wrap: anywhere; }
