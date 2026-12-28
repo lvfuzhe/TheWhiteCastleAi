@@ -127,6 +127,7 @@ class Node:
         "exact",
         "kind",
         "legacy",
+        "prediction",
         "prepared",
         "ranked",
         "restricted",
@@ -143,7 +144,7 @@ class Node:
         self.kind = "terminal" if state.phase == FINISHED else "chance" if state.chance else "decision"
         self.edges = {}
         self.stats = Stats()
-        self.value = self.best = None
+        self.prediction = self.value = self.best = None
         self.exact = self.ranked = self.prepared = False
         self.start = start
         self.trials = {}
@@ -213,6 +214,7 @@ class Tree:
         self.own = s.active
         self.goals = strategies
         self.policy = policy
+        self.puct = hasattr(policy, "predict") and strategies == ("win-rate", "win-rate")
         self.root = Node(s, s if s.phase == ROUND_END else None)
         self.rng = random.Random(s.random)
         self.filters = {}
@@ -335,11 +337,12 @@ class Tree:
         return (margin, v.win if ours else 1 - v.win)
 
     def ranking(self, node):
-        return sorted(
-            (e for e in self.allowed(node) if e.value and (e.visits or e.target.exact)),
-            key=lambda e: (self.utility(node, e.value), e.visits),
-            reverse=True,
-        )
+        allowed = self.allowed(node)
+        ranked = [e for e in allowed if e.value and (e.visits or e.target.exact)]
+        solved = len(ranked) == len(allowed) and all(e.target.exact for e in ranked)
+        if self.puct and not solved:
+            return sorted(ranked, key=lambda e: (e.visits, self.utility(node, e.value)), reverse=True)
+        return sorted(ranked, key=lambda e: (self.utility(node, e.value), e.visits), reverse=True)
 
     def backup(self, node):
         if node.kind == "terminal" or node.certificate or node.legacy:

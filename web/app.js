@@ -436,9 +436,11 @@ function renderActions(previousSelections = []) {
         toggleBranch(action.id, true, below);
       });
     }
-    const terminalValues = terminalLabels.map((_, i) => element('strong', i === 2 ? 'margin' : '', '—'));
+    const labels = currentTree?.puct
+      ? ['己方估分', '对手估分', '平均分差', '估计胜率', '分差标准差'] : terminalLabels;
+    const terminalValues = labels.map((_, i) => element('strong', i === 2 ? 'margin' : '', '—'));
     const terminal = element('p', 'action-terminal',
-      ...terminalLabels.map((label, i) => element('span', '', label + ' ', terminalValues[i])));
+      ...labels.map((label, i) => element('span', '', label + ' ', terminalValues[i])));
     terminal.children[3].title = '根据当前各分支的访问次数加权，包含探索和早期模拟样本';
     terminal.lastChild.title = '根据搜索样本估算，供比较用';
     const scope = element('span');
@@ -536,13 +538,16 @@ function showTree(next) {
     }
   }
   const samePath = currentTree?.path.join() === next.path.join();
-  const sameActions = samePath && currentTree.actions.map(item => item.id + ':' + Boolean(item.closed)).join()
+  const sameActions = samePath && currentTree.puct === next.puct && currentTree.actions.map(item => item.id + ':' + Boolean(item.closed)).join()
     === next.actions.map(item => item.id + ':' + Boolean(item.closed)).join();
   const sameFilter = (currentTree?.placementFilter ?? []).join() === (next.placementFilter ?? []).join();
   const checked = samePath && sameFilter
     ? [...actionRows].filter(([, row]) => row.selected?.checked).map(([id]) => id)
     : next.placementFilter ?? [];
   currentTree = next;
+  document.querySelector('.tree-options').hidden = Boolean(next.puct);
+  if (next.puct || !policy.options[1].disabled) byId('policy-hint').textContent = next.puct
+    ? 'PUCT · 样本包含网络估值，未解局面按访问次数推荐' : '切换策略将重新建立搜索树';
   showTurnReuse();
   if (next.position && (!samePath || position?.revision !== next.position.revision)) showPosition(next.position, false);
   if (next.ancestors) renderTreeColumns(treeColumns, currentColumn, next.ancestors, next, navigateTree, formatter.format);
@@ -568,8 +573,8 @@ function showTree(next) {
   const summary = next.kind === 'terminal' ? '终局'
     : chance ? (next.roundRoll ? '轮末随机骰点' : '随机节点') + ' · ' + formatter.format(next.naturalVisits) + ' 次自然抽样'
     : next.path.length ? (next.hand ? '第 ' + next.hand + ' 手' : '开局选牌') + ' · ' + seatNames[next.seat] + '行动' : '当前局面';
-  byId('tree-info').textContent = summary + ' · ' + formatter.format(next.samples) + ' 个终局样本'
-    + (next.result.own === null ? '' : ' · 终局均分 ' + next.result.own.toFixed(1) + ' / ' + next.result.opponent.toFixed(1))
+  byId('tree-info').textContent = summary + ' · ' + formatter.format(next.samples) + ' 个搜索样本'
+    + (next.result.own === null ? '' : (next.puct ? ' · 预计均分 ' : ' · 终局均分 ') + next.result.own.toFixed(1) + ' / ' + next.result.opponent.toFixed(1))
     + (next.proofPending ? ' · 正在求解末两手' : '')
     + (next.pathClosed ? ' · 路径经过已关闭分支' : next.pathFiltered ? ' · 路径经过筛选外的主行动' : '');
   showGardenSettlement(next);
@@ -717,7 +722,7 @@ function showReply(row, reply) {
   row.pathButton.hidden = currentTree.roundRoll || row.path.length === 0;
   const stopsAtRoundRoll = reply.stopsAtRoundRoll || rollIndex >= 0;
   const label = stopsAtRoundRoll ? '查看轮末骰点' : reply.sampledOutcome ? '随机结果示例'
-    : reply.winRate == null ? '待验证路径' : reply.opponentMove ? '应手路径' : '终局路径';
+    : reply.winRate == null ? '待验证路径' : reply.opponentMove ? '应手路径' : currentTree?.puct ? '搜索路径' : '终局路径';
   const move = stopsAtRoundRoll ? moves.at(-1) : reply.opponentMove || moves.at(-1);
   row.pathButton.textContent = move ? label + ' · ' + move : '';
   row.pathButton.title = moves.join(' › ');
@@ -800,6 +805,8 @@ function setStatus(state) {
 
 function resetAnalysis() {
   currentTree = undefined;
+  document.querySelector('.tree-options').hidden = false;
+  showPolicy(policy.value, !policy.options[1].disabled);
   showTurnReuse();
   rootSamples = 0;
   setWorkspacePanelAvailable('roll-editor', false);
@@ -1245,7 +1252,7 @@ async function runAnalysis(mode, settings) {
         job.finished = frame.status !== 'running';
         if (frame.tree) showTree(frame.tree);
         if (frame.target != null) byId('comparison-progress').textContent = '本次追加 ' + formatter.format(frame.completed)
-          + ' / ' + formatter.format(frame.target) + ' 个终局样本';
+          + ' / ' + formatter.format(frame.target) + ' 个搜索样本';
         setStatus(job.stopping && !job.finished ? 'stopping' : frame.status);
         if (frame.error) notice(frame.error);
         if (job.finished) {

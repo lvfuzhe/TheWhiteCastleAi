@@ -4,7 +4,7 @@
 
 ## 启动网页
 
-在项目根目录使用 Python 3.12 或更高版本。运行网页只需标准库。Windows 可执行以下命令。
+在项目根目录使用 Python 3.12 或更高版本。使用默认线性模型运行网页只需标准库。Windows 可执行以下命令。
 
 ```powershell
 Set-Location C:\ai\TheWhiteCastleAi
@@ -16,18 +16,53 @@ py -m castle
 1. 选择开局选牌或第 1–18 手，输入种子后生成示例。可点选版图组件，在「编辑局面」中调整卡牌、资源、骰点、家族成员和园丁结算阶段。预览不会改动搜索树，应用修改后重新建树。
 2. 选择双方各自的目标，在「双方模拟策略」中选择启发式基线或训练模型。切换目标或模拟策略会重新建树，建议先保存需要保留的结果。
 3. 点击「开始搜索」进行连续模拟，点击「停止」后可深入分支、关闭动作、筛选落点和指定轮末骰点。「均衡采样」会给每个开启的动作增加指定样本数。建议先用每项 2–16 次测试速度。原网页的默认大样本量在 CPU 下可能耗时很长，长时间搜索时请关注内存用量。
-4. 「局面存档」保存当前节点或有效的编辑结果。「搜索存档」在至少一次终局模拟后可用，会记录路径、统计、筛选、策略、模型权重和随机数状态。重新载入后可以继续采样。
+4. 「局面存档」保存当前节点或有效的编辑结果。「搜索存档」在至少一次搜索采样后可用，会记录路径、统计、筛选、策略、模型权重和随机数状态。重新载入后可以继续采样。
 
-## 模型训练
+## 神经网络训练与搜索
 
-使用 PyTorch 在 CPU 上自我对弈。当前机器已配置 `.env312`，可直接执行下面的训练和评估命令。在新环境中可先执行以下两行。
+推荐通过 `castle.selfplay` 训练。使用 Python 3.12 和 CPU 版 PyTorch。在项目根目录中创建环境并激活，已有环境可跳过创建。
 
-```powershell
-py -3.12 -m venv .env312
-.\.env312\Scripts\python.exe -m pip install -r requirements-train.txt
+```sh
+# macOS / Linux
+python3 -m venv .env312
+source .env312/bin/activate
+python -m pip install -r requirements-train.txt
 ```
 
-以下命令在独立文件中训练、继续训练、评估及启动网页。相对路径以项目根目录为准。
+Windows PowerShell 用 `py -3.12 -m venv .env312` 和 `.\.env312\Scripts\Activate.ps1`，激活后的命令相同。
+
+```sh
+# 在空目录中训练两轮，每轮 8 局，每个非强制决策最多搜索 8 次
+python -m castle.selfplay --run models/puct --workers 2 --games 8 --epochs 2 --simulations 8 --eval-games 4
+# 再训练两轮
+python -m castle.selfplay --run models/puct --resume --workers 2 --games 8 --epochs 2 --simulations 8 --eval-games 4
+# 独立评测，使用相同开局比较有无搜索。可另加 --opponent models/puct/best.json
+python -m castle.selfplay --evaluate models/puct/latest.json --simulations 0 --eval-games 32 --seed 1234
+python -m castle.selfplay --evaluate models/puct/latest.json --simulations 8 --eval-games 32 --seed 1234
+# 打开网页，选择「训练模型」，双方都选「以胜率为目标」
+python -m castle --model models/puct/latest.json
+```
+
+### 一轮训练做什么
+
+1. 共享当前网络权重的 CPU 进程独立自博弈。每个决策按行动方编码 945 维公开棋盘、变长待结算任务序列和每个合法动作的 92 维特征。只使用剩余牌的集合，排除牌序、未来骰子和随机种子。候选动作使用现有规则的合法动作简化。
+2. 256 维、6 个残差块的网络有 1,157,124 个参数。GRU 编码任务顺序，策略头根据局面和动作对启发式先验做非线性修正，价值头预测胜率、分差和双方终局平均分。唯一动作直接执行。
+3. PUCT 使用策略先验、分支平均胜率和访问次数选择动作。遇到补牌、轮末骰点按公开分布抽样，连续行动按实际行动方回传。训练时加入根节点 Dirichlet 噪声，按访问分布选招。精确解出的根节点直接使用最优动作。实战评测关闭噪声。
+4. 按搜索访问分布训练策略，按终局胜负和分数训练价值。按决策数限制回放池 `--capacity`（默认 8192），每轮从中随机抽取小批量 `--batch-size`（默认 128）做 AdamW 更新。默认更新次数为新增决策数除以批大小向上取整，可用 `--updates` 指定。采样、更新和评测按顺序完成。
+5. 新模型分别挑战启发式和上次晋级模型。胜率严格超过 `--promote`（默认 0.55）时替换晋级模型。第 0 代为初始网络，后续训练总是从最新一代继续。晋级只用于筛选候选，不代表统计显著。
+
+### 输出和评测
+
+- `latest.json` 和 `best.json` 分别是最新和晋级模型，均可供网页使用。网页和搜索存档使用数据格式的权重。神经网络推理需要训练环境，原版线性模型仍可只用标准库。
+- `checkpoint.pt` 保存轮次、种子、网络、晋级模型、优化器和回放池。只对自己的本地训练目录运行 `--resume`。继续训练沿用存档的种子和优化器学习率，采样、更新和评测参数按本次命令设置。
+- `metrics.jsonl` 每轮追加一行，记录损失、样本量、评测起始种子、对基线和晋级前模型的胜负、分座位胜局数、平均分差和晋级代数。
+- `--eval-games` 为每个对手的换座种子数，每个种子交换座位各打一局。训练、晋级和独立评测的开局种子分别位于不同区间。每局的真实掷骰、补牌、搜索、选招使用独立随机流。神经网络双方使用相同搜索预算，启发式和旧线性对手使用各自的直接策略。独立评测时 `--simulations 0` 可关闭搜索。
+- `paired95` 用每组换座的平均胜率作为一个观测，在独立开局假设下用 Hoeffding 界给出保守的 95% 区间。演示命令只验证流程，判断棋力需增加独立评测种子，并与历史模型和人类高手对战。
+- 网页双方均以胜率为目标时自动使用神经网络 PUCT，样本包括网络估值，未解局面优先推荐访问次数最多的动作。网页第 17–18 手仍会分批精确求解。其他目标沿用原搜索并用模型选择模拟动作。训练和命令行评测遵守每步预算，不调用网页的额外限时求解。
+
+## 旧版线性模型
+
+保留 `castle.train` 用于复现实验。以下 Windows PowerShell 命令将权重写入独立文件，相对路径以项目根目录为准。
 
 ```powershell
 .\.env312\Scripts\python.exe -m castle.train --games 24 --epochs 12 --seed 42 --eval-games 32 --output models/my-policy.json

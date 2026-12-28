@@ -34,7 +34,10 @@ def train(args):
     net = nn.Linear(len(FEATURES), 1, bias=False)
     nn.init.zeros_(net.weight)
     if args.resume:
-        net.weight.data.copy_(torch.tensor([Policy.load(args.output).weights]))
+        previous = Policy.load(args.output)
+        if not isinstance(previous, Policy):
+            raise SystemExit("神经网络请用 python -m castle.selfplay --resume --run <训练目录> 续训。")
+        net.weight.data.copy_(torch.tensor([previous.weights]))
     optimizer = torch.optim.AdamW(net.parameters(), lr=args.lr)
     rng = random.Random(args.seed)
     for epoch in range(args.epochs):

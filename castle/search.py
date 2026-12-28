@@ -1,4 +1,4 @@
-"""UCT selection, paired scenarios, complete-turn proposals and terminal rollouts."""
+"""Neural PUCT, UCT selection, paired scenarios, complete-turn proposals and terminal rollouts."""
 
 import math
 import random
@@ -7,7 +7,7 @@ import time
 from .policy import PRESET
 from .rules import random_result, resolve, step
 from .state import FINISHED, check
-from .tree import Tree, decision_moves, placement_key
+from .tree import Tree, Value, decision_moves, placement_key
 
 
 def reduced(node, e, minimum, own):
@@ -21,8 +21,88 @@ def reduced(node, e, minimum, own):
 class Search(Tree):
     def hierarchy(self, node, opts):
         return (
-            opts["hierarchicalSearch"] and self.goals == ("win-rate", "win-rate") and node.state.hand <= 16
+            not self.puct
+            and opts["hierarchicalSearch"]
+            and self.goals == ("win-rate", "win-rate")
+            and node.state.hand <= 16
         )
+
+    def expand_policy(self, node):
+        from .neural import observe
+
+        edges = list(node.edges.values())
+        observation = observe(node.state, [e.move for e in edges])
+        priors, v = self.policy.predict(observation)
+        for e, p in zip(edges, priors, strict=True):
+            e.prior = p
+        # Stats always use the root seat. Two successive decisions may have the same actor.
+        node.prediction = v if node.state.active == self.own else Value(v.opponent, v.own, 1 - v.win)
+        return observation
+
+    def puct_edge(self, node):
+        pool = self.allowed(node)
+        bonus = 1.5 * math.sqrt(1 + sum(e.visits for e in pool)) / (sum(e.prior for e in pool) or 1)
+
+        def score(e):
+            v = node.prediction
+            if e.target and e.target.exact:
+                v = e.value
+            elif (
+                e.target
+                and e.target.kind == "chance"
+                and any(branch.visits != branch.natural for branch in e.target.edges.values())
+            ):
+                # A manually chosen roll has no probability mass in the chance aggregate.
+                v = e.value or node.prediction
+            elif e.visits:
+                v = e.target.stats.mean()
+            q = v.win if node.state.active == self.own else 1 - v.win
+            return q + bonus * e.prior / (1 + e.visits)
+
+        return max(pool, key=score)
+
+    def puct_sample(self, focus, trail, chance, first=None, stop=None):
+        path = list(trail)
+        node = focus
+        while True:
+            if stop is not None and stop.is_set():
+                raise InterruptedError
+            if node.kind == "terminal" or (node is not focus and node.exact):
+                value = node.value
+                break
+            if node.kind == "chance":
+                edge = self.chance(node, random_result(node.state, chance))
+            else:
+                if node.prediction is None:
+                    self.expand_policy(node)
+                if node is not focus and not node.stats.n:
+                    value = node.prediction
+                    break
+                edge = first or (node.best if node.exact else self.puct_edge(node))
+                first = None
+            path.append((node, edge))
+            node = self.follow(node, edge)
+        return path, node, value, "puct", 0
+
+    def visit_policy(self, simulations, rng, noise=False):
+        """Search a fresh decision and return the aligned training example and visit policy."""
+        node = self.root
+        check(
+            self.puct and node.kind == "decision" and not node.stats.n and simulations > 0,
+            "PUCT 需要新的胜率决策节点和正数搜索预算。",
+        )
+        observation = self.expand_policy(node)
+        edges = list(node.edges.values())
+        if noise:
+            draws = [rng.gammavariate(10 / len(edges), 1) for _ in edges]
+            total = sum(draws)
+            for edge, draw in zip(edges, draws):
+                edge.prior = 0.75 * edge.prior + 0.25 * draw / total
+        for _ in range(simulations):
+            self.commit(0, self.puct_sample(node, (), rng))
+            if node.exact:
+                return observation, [float(e is node.best) for e in edges]
+        return observation, [e.visits / simulations for e in edges]
 
     def select(self, node, rng, opts, mode):
         s = node.state
@@ -94,6 +174,8 @@ class Search(Tree):
         raise ValueError("对局行动数超出上限。")
 
     def sample(self, focus, trail, seed, first, opts, stop):
+        if self.puct:
+            return self.puct_sample(focus, trail, random.Random(seed), first, stop)
         rng = random.Random(seed)
         chance = random.Random(seed)
         node = focus
@@ -174,7 +256,7 @@ class Search(Tree):
             else:
                 line.append(e.id)
             self.backup(node)
-            if node.state.placement:
+            if mode != "puct" and node.state.placement:
                 commands = tuple(reversed(line))
                 count = node.trials.get(commands, 0) + 1
                 node.trials[commands] = count

@@ -192,8 +192,21 @@ class Policy:
     @classmethod
     def load(cls, path=MODEL):
         data = json.loads(path.read_text(encoding="utf8"))
+        if data["version"] == 2:
+            check(isinstance(data.get("weights"), dict), "策略价值模型格式无效。")
+            return cls.from_archive(data["weights"])
         check(data["version"] == 1 and tuple(data["features"]) == FEATURES, "模型特征版本不兼容。")
         return cls(data["weights"])
+
+    @classmethod
+    def from_archive(cls, weights):
+        if isinstance(weights, dict):
+            try:
+                from .neural import NeuralPolicy
+            except ModuleNotFoundError as exc:
+                raise ValueError("神经网络模型需要安装 requirements-train.txt 中的依赖。") from exc
+            return NeuralPolicy.from_weights(weights)
+        return cls(weights)
 
     def logits(self, rows, priors):
         if self.weights is None:

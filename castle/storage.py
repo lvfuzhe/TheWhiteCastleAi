@@ -182,7 +182,7 @@ def checkpoint(tree):
 
 def restore(s, saved):
     cp = saved["checkpoint"]
-    policy = Policy(cp["weights"]) if cp.get("weights") is not None else BASELINE
+    policy = Policy.from_archive(cp["weights"]) if cp.get("weights") is not None else BASELINE
     tree = Search(s, goals(saved["settings"]), policy)
     legacy = cp if "nodes" in cp else cp.get("legacy")
     if legacy:
@@ -287,7 +287,7 @@ class Store:
         if tree:
             settings = request["settings"]
             check(
-                tree.root.stats.n > 0 and goals(settings) == tree.goals, "请先完成一次当前策略的终局模拟。"
+                tree.root.stats.n > 0 and goals(settings) == tree.goals, "请先完成一次当前策略的搜索采样。"
             )
             check(settings["samples"] >= 1, "每个动作至少模拟一次。")
             settings["options"] = options(settings.get("options"))

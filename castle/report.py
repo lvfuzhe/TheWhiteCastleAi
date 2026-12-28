@@ -146,7 +146,8 @@ def describe(tree, node, trail, opts, revision, pending=False):
             result=(e.target.stats if e.target else Stats()).result(e.id),
             reply=reply(tree, node, opts, e),
             reducedExploration=bool(
-                e in allowed
+                not tree.puct
+                and e in allowed
                 and node.kind == "decision"
                 and tree.goals[int(s.active != tree.own)] == "win-rate"
                 and reduced(node, e, opts["minimumSamples"], tree.own)
@@ -178,6 +179,7 @@ def describe(tree, node, trail, opts, revision, pending=False):
         else None
     )
     view.update(
+        puct=tree.puct,
         parentPath=path[:-1],
         breadcrumbs=[e.label for _, e in trail],
         rootSamples=tree.root.stats.n,
