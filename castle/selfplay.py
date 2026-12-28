@@ -14,6 +14,7 @@ from torch.nn import functional as F
 from torch.nn.utils.rnn import pad_sequence
 
 from .arena import Arena
+from .history import games_at, read_history
 from .neural import FORMAT, Network, NeuralPolicy, batch
 from .policy import Policy
 from .state import check
@@ -77,6 +78,32 @@ def save(path, data):
     tmp.replace(path)
 
 
+def export(player, epoch, total):
+    return {"version": 2, "epoch": epoch, "totalGames": total, "weights": player.weights}
+
+
+def archive(run, model):
+    folder = run / "history"
+    folder.mkdir(exist_ok=True)
+    path = folder / f"epoch-{model['epoch']:06d}.json"
+    if path.exists():
+        check(
+            json.loads(path.read_text(encoding="utf8"))["weights"] == model["weights"],
+            f"{path} 已存有不同的权重，请检查训练目录。",
+        )
+    else:
+        save(path, model)
+
+
+def write_history(run, rows):
+    path = run / "metrics.jsonl"
+    tmp = path.with_suffix(".jsonl.tmp")
+    with tmp.open("w", encoding="utf8") as f:
+        for row in rows:
+            print(json.dumps(row, allow_nan=False), file=f)
+    tmp.replace(path)
+
+
 def train(args):
     args.run.mkdir(parents=True, exist_ok=True)
     checkpoint = args.run / "checkpoint.pt"
@@ -85,9 +112,10 @@ def train(args):
     torch.manual_seed(args.seed)
     net = Network()
     champion = copy.deepcopy(net)
-    optimizer = torch.optim.AdamW(net.parameters(), lr=args.lr)
+    optimizer = torch.optim.AdamW(net.parameters(), lr=args.lr if args.lr is not None else 0.0003)
     replay = deque(maxlen=args.capacity)
-    epoch = best_epoch = 0
+    epoch = best_epoch = total = best_total = 0
+    rows = []
     seed = args.seed
     if args.resume:
         check(checkpoint.is_file(), "未找到 checkpoint.pt，请检查 --run 指定的续训目录。")
@@ -97,12 +125,28 @@ def train(args):
         net.load_state_dict(state["net"])
         champion.load_state_dict(state["champion"])
         optimizer.load_state_dict(state["optimizer"])
+        if args.lr is not None:
+            for group in optimizer.param_groups:
+                group["lr"] = args.lr
         replay.extend(unpack(state["replay"]))
+        rows = read_history(args.run)
+        check(not rows or rows[-1]["epoch"] <= epoch, "训练日志比检查点更新，请检查训练目录。")
+        if state.get("report") and (not rows or rows[-1]["epoch"] != epoch):
+            rows.append(state["report"])
+            write_history(args.run, rows)
+        total = state.get("totalGames", games_at(rows, epoch))
+        best_total = state.get("bestGames", games_at(rows, best_epoch))
         del state
 
     policy, best = NeuralPolicy(net), NeuralPolicy(champion)
+    if args.resume:
+        # Capture both surviving generations before overwriting legacy best/latest exports.
+        archive(args.run, export(policy, epoch, total))
+        if best_epoch != epoch:
+            archive(args.run, export(best, best_epoch, best_total))
+    lr = optimizer.param_groups[0]["lr"]
     print(
-        f"parameters={sum(p.numel() for p in net.parameters())} seed={seed} resumedEpoch={epoch}",
+        f"parameters={sum(p.numel() for p in net.parameters())} seed={seed} resumedEpoch={epoch} lr={lr}",
         flush=True,
     )
     with Arena(policy, best, args.workers) as arena:
@@ -124,12 +168,22 @@ def train(args):
             net.eval()
             start = 2**30 + rng.randrange(2**30 - args.eval_games)
             stats = arena.evaluate(range(start, start + args.eval_games), args.simulations)
+            if total is not None:
+                total += args.games
+            if epoch == 1:
+                archive(args.run, export(best, 0, 0))
+            opponent_epoch = best_epoch
             if stats["champion"]["winRate"] > args.promote:
                 champion.load_state_dict(net.state_dict())
-                best_epoch = epoch
+                best_epoch, best_total = epoch, total
             report = dict(
                 epoch=epoch,
                 games=args.games,
+                totalGames=total,
+                opponentEpoch=opponent_epoch,
+                lr=lr,
+                batchSize=args.batch_size,
+                capacity=args.capacity,
                 simulations=args.simulations,
                 decisions=decisions,
                 replay=len(replay),
@@ -143,6 +197,9 @@ def train(args):
                 checkpoint,
                 {
                     "format": FORMAT,
+                    "totalGames": total,
+                    "bestGames": best_total,
+                    "report": report,
                     "net": net.state_dict(),
                     "optimizer": optimizer.state_dict(),
                     "epoch": epoch,
@@ -152,46 +209,69 @@ def train(args):
                     "replay": pack(replay),
                 },
             )
-            for name, player, version in (("latest", policy, epoch), ("best", best, best_epoch)):
-                save(args.run / f"{name}.json", {"version": 2, "epoch": version, "weights": player.weights})
-            with (args.run / "metrics.jsonl").open("a", encoding="utf8") as f:
-                print(json.dumps(report, allow_nan=False), file=f)
+            current = export(policy, epoch, total)
+            archive(args.run, current)
+            save(args.run / "latest.json", current)
+            save(args.run / "best.json", export(best, best_epoch, best_total))
+            rows.append(report)
+            write_history(args.run, rows)
             print(json.dumps(report), flush=True)
     return report
 
 
-def main():
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--preset", choices=["10k"], help="larger training batches for the 10,000-game experiment"
+    )
     parser.add_argument("--run", type=Path, default=Path("models/puct"))
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--resume", action="store_true")
     mode.add_argument("--evaluate", type=Path, metavar="MODEL")
     parser.add_argument("--opponent", type=Path, help="also evaluate against this exported model")
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--games", type=int, default=8)
+    parser.add_argument("--games", type=int)
     parser.add_argument("--epochs", type=int, default=1)
-    parser.add_argument("--workers", type=int, default=2)
-    parser.add_argument(
-        "--simulations", type=int, default=8, help="per decision, 0 for policy-only evaluation"
-    )
-    parser.add_argument("--eval-games", type=int, default=4, help="paired seeds per opponent")
+    parser.add_argument("--workers", type=int)
+    parser.add_argument("--simulations", type=int, help="per decision, 0 for policy-only evaluation")
+    parser.add_argument("--eval-games", type=int, help="paired seeds per opponent")
     parser.add_argument("--promote", type=float, default=0.55, help="must exceed this win rate vs champion")
-    parser.add_argument("--batch-size", type=int, default=128)
-    parser.add_argument("--capacity", type=int, default=8192, help="replay capacity in decisions")
-    parser.add_argument("--updates", type=int, default=0, help="gradient steps per round, 0 for automatic")
-    parser.add_argument("--lr", type=float, default=0.0003)
-    args = parser.parse_args()
+    parser.add_argument("--batch-size", type=int)
+    parser.add_argument("--capacity", type=int, help="replay capacity in decisions")
+    parser.add_argument("--updates", type=int, help="gradient steps per round, 0 for automatic")
+    parser.add_argument("--lr", type=float, help="override learning rate (default: saved rate or 0.0003)")
+    args = parser.parse_args(argv)
+    if args.preset and args.evaluate:
+        parser.error("--preset 只用于训练。")
+    defaults = {
+        # Small local run / staged 10k experiment. Neither preset starts multiple epochs by default.
+        "games": (8, 200),
+        "workers": (2, 4),
+        "simulations": (8, 32),
+        "eval_games": (4, 64),
+        "capacity": (8192, 65536),
+        "batch_size": (128, 256),
+        "updates": (0, 128),
+        "lr": (None, 0.0001),
+    }
+    for key, (small, extended) in defaults.items():
+        if getattr(args, key) is None:
+            setattr(args, key, extended if args.preset else small)
     if (
         min(args.games, args.epochs, args.eval_games, args.workers, args.capacity, args.batch_size) < 1
         or args.updates < 0
         or args.simulations < (0 if args.evaluate else 1)
         or not 0 <= args.seed < 2**30 - args.eval_games
         or not 0.5 <= args.promote <= 1
-        or not math.isfinite(args.lr)
-        or args.lr <= 0
+        or (args.lr is not None and (not math.isfinite(args.lr) or args.lr <= 0))
         or (args.opponent and not args.evaluate)
     ):
         parser.error("检查训练参数、评估种子范围及搜索次数。--opponent 只用于 --evaluate。")
+    return args
+
+
+def main():
+    args = parse_args()
     torch.set_num_threads(1)
     if args.evaluate:
         opponent = Policy.load(args.opponent) if args.opponent else None

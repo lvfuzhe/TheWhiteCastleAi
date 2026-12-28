@@ -4,6 +4,7 @@ from threading import Event, RLock
 
 from . import editor
 from .catalog import catalog
+from .history import read_history, run_directory
 from .policy import BASELINE, MODEL, Policy
 from .report import describe
 from .rules import generate
@@ -74,6 +75,9 @@ class Workspace:
         return describe(tree, node, trail, opts, self.revision, pending)
 
     def handle(self, path, data=None):
+        if path == "training":
+            run = run_directory(self.model)
+            return {"model": self.model.name, "rows": read_history(run)}
         if path == "catalog":
             return catalog()
         if path == "configurations" and data is None:

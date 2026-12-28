@@ -25,7 +25,16 @@ MEDIA = {
     ".png": "image/png",
     ".jpg": "image/jpeg",
 }
-GET = {"catalog", "memory", "position", "policy", "configurations", "search/archives", "bga/login"}
+GET = {
+    "training",
+    "catalog",
+    "memory",
+    "position",
+    "policy",
+    "configurations",
+    "search/archives",
+    "bga/login",
+}
 POST = {
     "setup",
     "position",

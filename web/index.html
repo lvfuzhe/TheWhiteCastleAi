@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>双人局面分析 · 姬路城</title>
   <link rel="icon" type="image/png" href="/art/components/base/icons/seal.png">
-  <link rel="stylesheet" href="/style.css?v=10">
+  <link rel="stylesheet" href="/style.css?v=11">
   <script defer src="/memory.js"></script>
-  <script src="/app.js?v=19" type="module"></script>
+  <script src="/app.js?v=20" type="module"></script>
 </head>
 <body>
   <header class="site-header">
@@ -38,8 +38,25 @@
           <button type="button" class="tab" id="editor-tab" role="tab" aria-controls="position-editor" aria-selected="false" tabindex="-1">编辑局面</button>
           <button type="button" class="tab" id="positions-tab" role="tab" aria-controls="position-configurations" aria-selected="false" tabindex="-1">局面存档</button>
           <button type="button" class="tab" id="bga-tab" role="tab" aria-controls="bga-panel" aria-selected="false" tabindex="-1">BGA 导入</button>
+          <button type="button" class="tab" id="training-tab" role="tab" aria-controls="training-panel" aria-selected="false" tabindex="-1">训练趋势</button>
           <button type="button" class="tab" id="roll-tab" role="tab" aria-controls="roll-editor" aria-selected="false" tabindex="-1" hidden>重置骰子</button>
         </div>
+        <section id="training-panel" role="tabpanel" aria-labelledby="training-tab" hidden>
+          <div class="training-heading">
+            <h2>自博弈训练</h2>
+            <button type="button" id="training-refresh" class="button secondary">刷新记录</button>
+          </div>
+          <p id="training-status" role="status"></p>
+          <div id="training-plots" hidden>
+            <div class="training-heading">
+              <label>查看代数<select id="training-epoch"></select></label>
+              <span id="training-config"></span>
+            </div>
+            <div id="training-charts"></div>
+            <p id="training-detail"></p>
+            <p>横轴为代数。点击曲线查看对应代数。晋级对手随训练变化。策略熵和价值准确率取自对基线的评测，旧记录缺失的指标留空。</p>
+          </div>
+        </section>
         <div class="tabletop" id="board-panel" role="tabpanel" aria-labelledby="board-tab">
           <p>点选骰子、棋子或卡牌可定位到编辑项</p>
           <div id="tabletop"></div>
@@ -143,6 +160,7 @@
             </label>
             <span id="policy-hint">切换策略将重新建立搜索树</span>
           </div>
+          <p id="model-info" hidden></p>
           <div class="search-controls">
             <button class="button start" id="start" disabled>开始搜索</button>
             <button class="button stop" id="stop" disabled>停止</button>

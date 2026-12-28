@@ -37,6 +37,8 @@ class HttpTests(unittest.TestCase):
             ("/art/board/main.jpg", "image/jpeg"),
             ("/api/catalog", "application/json"),
             ("/api/memory", "application/json"),
+            ("/api/training", "application/json"),
+            ("/training.js", "text/javascript"),
         ]:
             with self.fetch(p) as response:
                 self.assertEqual(response.headers.get_content_type(), content)

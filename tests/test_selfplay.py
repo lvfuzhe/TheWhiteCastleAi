@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import math
 import random
 import tempfile
 import unittest
@@ -8,6 +9,7 @@ from pathlib import Path
 
 from castle.catalog import ANY, Effect
 from castle.encoding import ACTION_SIZE, BOARD_SIZE, board, candidates, tasks
+from castle.history import games_at, model_info, read_history
 from castle.policy import Policy
 from castle.rules import generate
 from castle.search import Search
@@ -19,14 +21,30 @@ TRAINING = importlib.util.find_spec("torch") and importlib.util.find_spec("numpy
 if TRAINING:
     import torch
 
-    from castle.arena import Arena, self_play
+    from castle.arena import Arena, diagnostics, self_play, summarize
     from castle.neural import Network, NeuralPolicy, batch, observe
-    from castle.selfplay import train
+    from castle.selfplay import parse_args, train
 
 WIN = ("win-rate", "win-rate")
 
 
 class EncodingTests(unittest.TestCase):
+    def test_legacy_cumulative_games(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run = Path(directory)
+            log = run / "metrics.jsonl"
+            log.write_text('{"epoch":1,"games":24}\n{"epoch":2,"games":100}\n')
+            rows = read_history(run)
+            self.assertEqual(games_at(rows, 2), 124)
+            self.assertEqual(games_at(rows, 0), 0)
+            data = {"version": 2, "epoch": 1}
+            self.assertEqual(model_info(run / "best.json", data)["totalGames"], 24)
+            self.assertEqual(model_info(run / "history" / "epoch-000001.json", data)["totalGames"], 24)
+            log.write_text('{"epoch":2,"games":100}\n')
+            self.assertIsNone(games_at(read_history(run), 2))
+            log.write_text("unfinished")
+            self.assertIsNone(model_info(run / "latest.json", data)["totalGames"])
+
     def test_public_information_and_action_identity(self):
         for s in (new_game(31), generate(42, 1), generate(76, 12)):
             moves = decision_moves(s)
@@ -69,6 +87,21 @@ class NeuralTests(unittest.TestCase):
         torch.manual_seed(31)
         self.policy = NeuralPolicy(Network())
 
+    def test_diagnostics_by_decision(self):
+        left = diagnostics([([0.5, 0.5], 0.8), ([0, 1], 0.4)], 1)
+        right = diagnostics([([0.25] * 4, 0.5)], 0)
+        stats = summarize([(1, 0, 2, left + right)])
+        self.assertEqual(stats["predictions"], 3)
+        self.assertAlmostEqual(stats["policyEntropy"], math.log(2))
+        self.assertAlmostEqual(stats["normalizedEntropy"], 2 / 3)
+        self.assertAlmostEqual(stats["valueAccuracy"], 0.5)
+        self.assertAlmostEqual(stats["brier"], (0.04 + 0.36 + 0.25) / 3)
+        with Arena(self.policy, None, 1) as arena:
+            raw = arena.evaluate([42], 0)["baseline"]
+        self.assertGreater(raw["predictions"], 0)
+        self.assertEqual(raw["valueAccuracy"], 0.5)
+        self.assertEqual(raw["brier"], 0.25)
+
     def test_masked_batch_and_visit_target(self):
         self.assertGreater(sum(p.numel() for p in self.policy.net.parameters()), 1_000_000)
         s = new_game(42)
@@ -107,7 +140,9 @@ class NeuralTests(unittest.TestCase):
     def test_archive_and_continued_search(self):
         with tempfile.TemporaryDirectory() as directory:
             model = Path(directory) / "model.json"
-            model.write_text(json.dumps({"version": 2, "weights": self.policy.weights}))
+            model.write_text(
+                json.dumps({"version": 2, "epoch": 5, "totalGames": 196, "weights": self.policy.weights})
+            )
             ws = Workspace(directory, model)
             request = {
                 "revision": 0,
@@ -117,6 +152,7 @@ class NeuralTests(unittest.TestCase):
             }
             root = ws.handle("tree", request)
             self.assertTrue(root["puct"])
+            self.assertEqual(root["modelInfo"], {"kind": "neural", "epoch": 5, "totalGames": 196})
             first, second = [a["id"] for a in root["actions"][:2]]
             ws.handle("tree/branch", dict(request, id=first, closed=True))
             job = dict(request, id="compare", actions=[second], samples=3)
@@ -129,6 +165,7 @@ class NeuralTests(unittest.TestCase):
             expected = list(ws.start(job, True))[-1]["tree"]
             saved = ws.handle("search/archives/load", {"revision": 0, "id": info["id"]})
             self.assertEqual(saved["tree"]["result"], frame["tree"]["result"])
+            self.assertEqual(saved["tree"]["modelInfo"], root["modelInfo"])
             restored = list(ws.start(dict(job, revision=1), True))[-1]["tree"]
             self.assertEqual(restored["actions"], expected["actions"])
             self.assertEqual(restored["result"], expected["result"])
@@ -146,6 +183,17 @@ class NeuralTests(unittest.TestCase):
                 self.policy.net.policy[-1].weight.fill_(10)
             changed = next(arena.run("play", [31], 1))
             self.assertTrue(any((a[3] != b[3]).any() for a, b in zip(changed, local)))
+
+    def test_training_preset_is_opt_in(self):
+        small = parse_args(["--resume"])
+        self.assertIsNone(small.lr)
+        self.assertEqual((small.workers, small.games, small.eval_games), (2, 8, 4))
+        extended = parse_args(["--preset", "10k"])
+        self.assertEqual((extended.workers, extended.games, extended.eval_games), (4, 200, 64))
+        self.assertEqual((extended.capacity, extended.batch_size, extended.updates), (65536, 256, 128))
+        self.assertEqual((extended.lr, extended.simulations, extended.epochs), (0.0001, 32, 1))
+        override = parse_args(["--preset", "10k", "--lr", "0.0002", "--updates", "0"])
+        self.assertEqual((override.lr, override.updates), (0.0002, 0))
 
     def test_training_replay_and_resume(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -172,11 +220,30 @@ class NeuralTests(unittest.TestCase):
             self.assertEqual(best.weights, self.policy.weights)
             self.assertFalse(torch.equal(latest.net.policy[-1].weight, best.net.policy[-1].weight))
             self.assertFalse(torch.equal(latest.net.value[-1].weight, best.net.value[-1].weight))
+            self.assertEqual(stats["totalGames"], 1)
+            self.assertEqual(stats["lr"], 0.001)
+            self.assertGreater(stats["baseline"]["predictions"], 0)
+            self.assertTrue(0 <= stats["baseline"]["normalizedEntropy"] <= 1.000001)
+            self.assertEqual(best.info["totalGames"], 0)
+            self.assertEqual(latest.info["totalGames"], 1)
             args.resume = True
+            args.lr = 0.0001
             resumed = train(args)
             self.assertEqual(resumed["epoch"], 2)
             self.assertEqual(resumed["replay"], min(80, stats["decisions"] + resumed["decisions"]))
             self.assertNotEqual(resumed["evalStart"], stats["evalStart"])
             state = torch.load(args.run / "checkpoint.pt", weights_only=True)
             self.assertEqual(state["optimizer"]["state"][0]["step"], 4)
-            self.assertEqual(len((args.run / "metrics.jsonl").read_text().splitlines()), 2)
+            self.assertEqual(state["optimizer"]["param_groups"][0]["lr"], 0.0001)
+            self.assertEqual(resumed["lr"], 0.0001)
+            self.assertEqual(resumed["totalGames"], 2)
+            self.assertEqual(resumed["opponentEpoch"], 0)
+            first = args.run / "history" / "epoch-000001.json"
+            self.assertEqual(Policy.load(first).weights, latest.weights)
+            self.assertEqual(Policy.load(args.run / "history" / "epoch-000002.json").info["totalGames"], 2)
+            self.assertEqual(Workspace(model=first).handle("training")["rows"], [stats, resumed])
+            args.lr = None
+            third = train(args)
+            self.assertEqual(third["lr"], 0.0001)
+            self.assertEqual(third["totalGames"], 3)
+            self.assertEqual(Policy.load(first).weights, latest.weights)

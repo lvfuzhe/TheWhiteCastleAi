@@ -180,6 +180,7 @@ def describe(tree, node, trail, opts, revision, pending=False):
     )
     view.update(
         puct=tree.puct,
+        modelInfo=getattr(tree.policy, "info", None),
         parentPath=path[:-1],
         breadcrumbs=[e.label for _, e in trail],
         rootSamples=tree.root.stats.n,

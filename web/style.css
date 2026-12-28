@@ -298,3 +298,19 @@ fieldset { border: 0; margin: 0; padding: 0; min-inline-size: 0; }
 
 #memory { margin-left: auto; }
 .service-memory { white-space: nowrap; font-size: .82rem; font-variant-numeric: tabular-nums; }
+
+/* Model identity belongs to the active search. The training tab follows the run on disk. */
+#model-info { margin-top: 7px; color: var(--gold); font-size: .82rem; }
+#training-panel { padding: 14px; font-variant-numeric: tabular-nums; }
+.training-heading, .training-legend { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; }
+.training-heading { justify-content: space-between; }
+.training-heading label { display: flex; align-items: center; white-space: nowrap; }
+.training-heading select { width: auto; }
+#training-panel p, #training-config { font-size: .82rem; color: var(--muted); line-height: 1.7; }
+#training-panel p { margin: 9px 0; overflow-wrap: anywhere; }
+#training-panel #training-detail { color: var(--ink); }
+.training-plot { margin-top: 13px; padding-top: 11px; border-top: 1px solid var(--line); }
+.training-legend { font-size: .82rem; }
+.training-legend strong { margin-right: auto; font-size: .92rem; }
+.training-legend span::before { content: '●'; margin-right: 4px; }
+.training-plot svg { display: block; width: 100%; margin-top: 6px; cursor: crosshair; font-size: 11px; fill: var(--muted); }

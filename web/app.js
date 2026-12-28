@@ -1,6 +1,7 @@
 import { artUrl, diceAsset, element, picture, seatNames } from './ui.js';
 import { renderTreeColumns, treeNodeLabel } from './tree-columns.js';
 import { setWorkspacePanelAvailable, showWorkspacePanel } from './workspace-tabs.js';
+import { showModel } from './training.js';
 import { renderTable } from './table.js';
 
 const byId = id => document.getElementById(id);
@@ -545,6 +546,7 @@ function showTree(next) {
     ? [...actionRows].filter(([, row]) => row.selected?.checked).map(([id]) => id)
     : next.placementFilter ?? [];
   currentTree = next;
+  showModel(policy.value, next.modelInfo);
   document.querySelector('.tree-options').hidden = Boolean(next.puct);
   if (next.puct || !policy.options[1].disabled) byId('policy-hint').textContent = next.puct
     ? 'PUCT · 样本包含网络估值，未解局面按访问次数推荐' : '切换策略将重新建立搜索树';
@@ -805,6 +807,7 @@ function setStatus(state) {
 
 function resetAnalysis() {
   currentTree = undefined;
+  showModel('heuristic');
   document.querySelector('.tree-options').hidden = false;
   showPolicy(policy.value, !policy.options[1].disabled);
   showTurnReuse();

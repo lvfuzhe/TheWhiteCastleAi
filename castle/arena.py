@@ -8,7 +8,7 @@ from concurrent.futures import ProcessPoolExecutor
 import numpy as np
 import torch
 
-from .neural import MARGIN_SCALE, SCORE_SCALE
+from .neural import MARGIN_SCALE, SCORE_SCALE, observe
 from .policy import BASELINE
 from .rules import random_result, resolve, step
 from .search import Search
@@ -16,7 +16,7 @@ from .state import FINISHED, check, new_game, outcome
 from .tree import decision_moves
 
 
-def duel(seed, policies, simulations, trace=None):
+def duel(seed, policies, simulations, trace=None, monitor=None):
     s = new_game(seed)
     # Neither spending more search nor drawing a card should change the actual dice.
     rolls = random.Random(f"rolls:{seed}")
@@ -33,8 +33,13 @@ def duel(seed, policies, simulations, trace=None):
         policy = policies[s.active]
         if len(moves) == 1:
             move = moves[0]
-        elif not simulations or not hasattr(policy, "predict"):
+        elif not hasattr(policy, "predict"):
             move = policy.choose(s, moves, play)
+        elif not simulations:
+            priors, prediction = policy.predict(observe(s, moves))
+            if monitor is not None and s.active == monitor[0]:
+                monitor[1].append((priors, prediction.win))
+            move = moves[priors.index(max(priors))]
         else:
             tree = Search(s, ("win-rate", "win-rate"), policy)
             observation, pi = tree.visit_policy(simulations, search, noise=trace is not None)
@@ -42,6 +47,10 @@ def duel(seed, policies, simulations, trace=None):
                 trace.append((s.active, observation, np.asarray(pi, dtype=np.float32)))
                 move = play.choices(list(tree.root.edges.values()), pi)[0].move
             else:
+                if monitor is not None and s.active == monitor[0]:
+                    # Measure the raw network before search, not the improved visit policy.
+                    priors = [edge.prior for edge in tree.root.edges.values()]
+                    monitor[1].append((priors, tree.root.prediction.win))
                 move = tree.root.best.move
         step(s, move)
     raise ValueError("对局行动数超出上限。")
@@ -58,19 +67,37 @@ def self_play(policy, seed, simulations):
 
 
 def pair(policy, opponent, seed, simulations):
-    a, b, first = duel(seed, (policy, opponent), simulations)
-    c, d, second = duel(seed, (opponent, policy), simulations)
-    return first, 1 - second, (a - b + d - c) / 2
+    left, right = [], []
+    a, b, first = duel(seed, (policy, opponent), simulations, monitor=(0, left))
+    c, d, second = duel(seed, (opponent, policy), simulations, monitor=(1, right))
+    totals = diagnostics(left, first) + diagnostics(right, 1 - second)
+    return first, 1 - second, (a - b + d - c) / 2, totals
+
+
+def diagnostics(predictions, won):
+    """Accumulate per-decision statistics. Combine seats before normalizing by sample count."""
+    totals = np.zeros(5)
+    for priors, win in predictions:
+        entropy = -sum(p * math.log(p) for p in priors if p > 0)
+        correct = 0.5 if win == 0.5 else int((win > 0.5) == bool(won))
+        totals += (1, entropy, entropy / math.log(len(priors)), correct, (win - won) ** 2)
+    return totals
 
 
 def summarize(pairs):
     n = len(pairs)
-    first, second, margins = zip(*pairs)
+    first, second, margins, totals = zip(*pairs)
     wins = sum(first) + sum(second)
     rate = wins / (2 * n)
+    count, entropy, normalized, correct, brier = np.sum(totals, axis=0).tolist()
     # Each pair, not each seat, is one bounded observation in [0,1].
     radius = math.sqrt(math.log(40) / (2 * n))
     return {
+        "predictions": int(count),
+        "policyEntropy": entropy / count if count else None,
+        "normalizedEntropy": normalized / count if count else None,
+        "valueAccuracy": correct / count if count else None,
+        "brier": brier / count if count else None,
         "games": 2 * n,
         "wins": wins,
         "winRate": rate,

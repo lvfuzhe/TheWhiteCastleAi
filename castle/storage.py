@@ -176,6 +176,7 @@ def checkpoint(tree):
         "rng": tree.rng.getstate(),
         "filters": [[list(k), list(v)] for k, v in tree.filters.items()],
         "weights": tree.policy.weights,
+        "modelInfo": getattr(tree.policy, "info", None),
         "legacy": tree.legacy.data if tree.legacy else None,
     }
 
@@ -183,6 +184,8 @@ def checkpoint(tree):
 def restore(s, saved):
     cp = saved["checkpoint"]
     policy = Policy.from_archive(cp["weights"]) if cp.get("weights") is not None else BASELINE
+    if policy is not BASELINE:
+        policy.info = cp.get("modelInfo")
     tree = Search(s, goals(saved["settings"]), policy)
     legacy = cp if "nodes" in cp else cp.get("legacy")
     if legacy:
