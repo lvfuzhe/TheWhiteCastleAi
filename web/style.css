@@ -323,3 +323,34 @@ fieldset { border: 0; margin: 0; padding: 0; min-inline-size: 0; }
 .sample-actions .primary { background: var(--dark); color: var(--gold); }
 .sample-actions .primary:hover:enabled { background: #3c493c; }
 .sample-actions a:hover { background: #f0e9da; }
+
+.job-overview { background: var(--dark); color: #fff9e9; border-radius: 8px; padding: 14px 16px; margin: 12px 0 16px; }
+.job-overview .training-heading:last-child { font-size: .8rem; color: #dbdecf; overflow-wrap: anywhere; }
+#job-state { display: inline-flex; align-items: center; gap: 6px; font-size: .8rem; color: var(--gold); }
+#job-state::before, #training-tab[data-active="true"]::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+#job-state[data-state="running"] { color: #a6deb1; }
+#job-state[data-state="failed"] { color: #ffb697; }
+#training-tab[data-active="true"]::before { color: #68aa78; margin-right: 5px; vertical-align: 2px; }
+#job-progress { display: block; width: 100%; height: 7px; margin: 12px 0 10px; border: 0; border-radius: 4px; background: #535947; overflow: hidden; accent-color: var(--gold); }
+#job-progress::-webkit-progress-bar { background: #535947; }
+#job-progress::-webkit-progress-value { background: var(--gold); }
+#job-progress::-moz-progress-bar { background: var(--gold); }
+#job-settings .training-heading { font-size: .9rem; }
+.job-presets, .job-actions { display: flex; flex-wrap: wrap; gap: 7px; }
+.job-presets .button { padding: 3px 10px; min-height: 28px; font-size: .78rem; font-weight: 500; }
+.job-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 12px; margin-top: 10px; }
+.job-fields label { min-width: 0; }
+#job-advanced { font-size: .84rem; margin-top: 12px; }
+#job-advanced .job-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+#training-panel #job-budget { color: #355842; padding: 8px 10px; background: #edf1e6; border-radius: 5px; margin: 11px 0; }
+.job-actions .button { flex: 1; min-height: 39px; }
+#job-start, #job-pause[data-resume="true"] { background: var(--dark); color: var(--gold); }
+#job-start:hover:enabled, #job-pause[data-resume="true"]:hover:enabled { background: #3c493c; }
+#job-stop { color: var(--red); border-color: #d9b1a5; }
+#job-stop:hover:enabled { background: #f8e4dc; }
+#training-panel #job-error { color: var(--red); }
+.training-history-title { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 14px; }
+@container workspace-editor (max-width: 480px) {
+  .job-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .job-actions .button { padding-inline: 7px; }
+}

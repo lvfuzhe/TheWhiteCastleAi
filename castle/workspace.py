@@ -1,6 +1,7 @@
 """A single local analysis session shared between browser tabs."""
 
 import sqlite3
+from pathlib import Path
 from threading import Event, RLock
 
 from . import editor
@@ -14,6 +15,7 @@ from .rules import generate
 from .search import Search, margin_weight
 from .state import check
 from .storage import DEFAULT_DIR, Store
+from .training import Training
 from .tree import goals, options
 
 
@@ -34,7 +36,7 @@ def request_policy(data):
 
 
 class Workspace:
-    def __init__(self, directory=DEFAULT_DIR, model=None, weight=0.0):
+    def __init__(self, directory=DEFAULT_DIR, model=None, weight=0.0, training_dir=None):
         self.lock = RLock()
         self.store = Store(directory)
         self.samples = Dataset(self.store.root / "samples.sqlite3")
@@ -42,6 +44,16 @@ class Workspace:
         self.collecting = not self.pause_file.exists()
         self.collection_error = None
         self.initial_model = self.model = model or default_model()
+        original = run_directory(self.initial_model)
+        bundled = (MODEL.parent / "puct").resolve()
+        if training_dir is None:
+            training_dir = (
+                original
+                if original.resolve() != bundled and (original / "checkpoint.pt").is_file()
+                else MODEL.parent / "puct-local"
+            )
+        check(Path(training_dir).resolve() != bundled, "仓库模型目录不能用于训练。")
+        self.training = Training(Path(training_dir), self.initial_model, self.samples.path)
         self.margin_weight = margin_weight(weight)
         self.archive_options = None
         self.root = generate(42, 1)
@@ -67,14 +79,22 @@ class Workspace:
         check(self.tree, "搜索路径已失效，请返回根节点。")
         return self.tree.walk(path)[0].state
 
+    def available_models(self):
+        files = model_files(self.initial_model)
+        run = self.training.run
+        if run.resolve() != run_directory(self.initial_model).resolve():
+            files.update({"training/" + key: path for key, path in model_files(run / "best.json").items()})
+        return files
+
     def policy_status(self):
         trained = self.tree is not None and self.tree.policy is not BASELINE
         active = getattr(self.tree.policy, "weight_id", None) if trained else None
         choices = []
         updated = False
-        selected = self.model.relative_to(run_directory(self.initial_model)).as_posix()
-        for key, path in model_files(self.initial_model).items():
-            if key.startswith("history/") and key != selected:
+        files = self.available_models()
+        selected = next((key for key, path in files.items() if path == self.model), None)
+        for key, path in files.items():
+            if key.removeprefix("training/").startswith("history/") and key != selected:
                 epoch = int(path.stem[6:])
             else:
                 epoch, version = model_version(path)
@@ -181,8 +201,16 @@ class Workspace:
             return {**self.samples.stats(), "enabled": self.collecting, "error": self.collection_error}
 
         if path == "training":
-            run = run_directory(self.model)
-            return {"model": self.model.name, "rows": read_history(run)}
+            run = self.training.run
+            if not (run / "metrics.jsonl").exists():
+                run = run_directory(self.model)
+            return {"model": self.model.name, "directory": run.name, "rows": read_history(run)}
+        if path == "training/status":
+            return self.training.status()
+        if path == "training/start":
+            return self.training.start(data)
+        if path in ("training/pause", "training/resume", "training/finish", "training/stop"):
+            return self.training.control(path.split("/")[1], data)
         if path == "catalog":
             return catalog()
         if path == "configurations" and data is None:
@@ -208,7 +236,7 @@ class Workspace:
                 return editor.view(s, self.revision)
             self.idle(data)
             if path == "policy/select":
-                model = model_files(self.initial_model).get(data["id"])
+                model = self.available_models().get(data["id"])
                 check(model is not None, "模型不存在，请刷新后重试。")
                 tree = self.model_tree(model)
                 self.model = model

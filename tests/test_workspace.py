@@ -1,6 +1,7 @@
 import copy
 import tempfile
 import unittest
+from pathlib import Path
 
 from castle.policy import BASELINE, FEATURES, MODEL, Policy, features
 from castle.rules import actions, generate
@@ -11,7 +12,7 @@ class WorkspaceTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        self.workspace = Workspace(directory.name, MODEL)
+        self.workspace = Workspace(directory.name, MODEL, training_dir=Path(directory.name) / "training")
         self.api = self.workspace.handle
         self.request = {
             "revision": 0,

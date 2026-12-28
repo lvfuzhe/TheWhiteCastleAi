@@ -1,0 +1,136 @@
+import importlib.util
+import json
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+from castle.policy import MODEL
+from castle.server import create_server
+from castle.training import validate
+from castle.workspace import Workspace
+
+TRAINING = importlib.util.find_spec("torch") and importlib.util.find_spec("numpy")
+BUNDLED = MODEL.parent / "puct" / "best.json"
+
+
+class TrainingWebTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.run = self.root / "run"
+        self.server = create_server(0, self.root / "data", BUNDLED, training_dir=self.run)
+        thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+
+    def api(self, action, data=None):
+        url = f"http://127.0.0.1:{self.server.server_port}/api/{action}"
+        body = json.dumps(data).encode() if data is not None else None
+        with urlopen(Request(url, body, {"Content-Type": "application/json"}), timeout=10) as response:
+            return json.load(response)
+
+    def rejected(self, action, data):
+        with self.assertRaises(HTTPError) as error:
+            self.api(action, data)
+        self.assertEqual(error.exception.code, 400)
+        error.exception.close()
+
+    def wait(self, state):
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            job = self.api("training/status")
+            self.assertNotEqual(job["state"], "failed", job["error"])
+            if job["state"] == state:
+                return job
+            time.sleep(0.1)
+        self.fail(f"waiting for {state}, last status {job}")
+
+    def test_validation_and_no_arbitrary_output_paths(self):
+        job = self.api("training/status")
+        self.assertFalse(job["active"])
+        self.assertEqual(job["settings"]["samplePercent"], 20)
+        for settings in (
+            {"epochs": 0},
+            {"games": 1.5},
+            {"workers": True},
+            {"lr": float("nan")},
+            {"samplePercent": 100},
+            {"run": "models/puct"},
+            {"samples": "other.db"},
+        ):
+            with self.assertRaises(ValueError):
+                validate(settings)
+        self.rejected("training/start", {"resume": False, "settings": {"workers": 0}})
+        self.rejected("training/start", {"resume": True, "settings": {}})
+        self.rejected("training/stop", {"id": "unknown"})
+        self.assertFalse(self.run.exists())
+        with self.assertRaises(ValueError):
+            Workspace(self.root, BUNDLED, training_dir=BUNDLED.parent)
+
+    @unittest.skipUnless(TRAINING, "需要 PyTorch")
+    def test_pause_finish_resume_and_stop(self):
+        settings = {
+            "epochs": 3,
+            "games": 2,
+            "workers": 1,
+            "simulations": 1,
+            "evalGames": 1,
+            "updates": 1,
+            "batchSize": 32,
+            "lr": 0.0001,
+        }
+        payload = {"resume": False, "settings": settings}
+        job = self.api("training/start", payload)
+        first = {"id": job["id"]}
+        self.api("training/pause", first)
+        paused = self.wait("paused")
+        self.assertEqual(paused["progress"]["epoch"], 1)
+        from castle.selfplay import parse_args, train
+
+        with self.assertRaisesRegex(ValueError, "已有训练任务"):
+            train(parse_args(["--run", str(self.run), "--resume"]))
+        self.rejected("training/start", payload)
+        self.rejected("training/resume", {"id": "old"})
+        self.assertEqual(self.api("training/status")["progress"], paused["progress"])
+        self.api("training/resume", first)
+        self.api("training/finish", first)
+        saved = self.wait("stopped")
+        self.assertTrue(saved["checkpoint"])
+        self.assertEqual(saved["progress"]["stage"], "saved")
+        self.assertEqual(len(self.api("training")["rows"]), 1)
+        original = json.loads(BUNDLED.read_text())["weights"]
+        self.assertEqual(
+            json.loads((self.run / "history" / "epoch-000000.json").read_text())["weights"], original
+        )
+        self.rejected("training/start", payload)
+
+        settings.update(epochs=1, games=1, lr=None)
+        restart = {"resume": True, "settings": settings}
+        self.api("training/start", restart)
+        self.rejected("training/stop", first)
+        finished = self.wait("completed")
+        self.assertEqual(finished["progress"]["totalGames"], 3)
+        self.assertEqual(self.api("training")["rows"][-1]["lr"], 0.0001)
+        self.assertIn("training/latest.json", [m["id"] for m in self.api("policy")["models"]])
+        board = self.api("policy/select", {"revision": 0, "id": "training/latest.json"})
+        tree = self.api("tree", {"revision": board["revision"]})
+        self.assertEqual(tree["modelInfo"]["epoch"], 2)
+
+        checkpoint = (self.run / "checkpoint.pt").stat().st_mtime_ns
+        job = self.api("training/start", restart)
+        self.api("training/stop", {"id": job["id"]})
+        self.wait("stopped")
+        self.assertEqual((self.run / "checkpoint.pt").stat().st_mtime_ns, checkpoint)
+        self.assertEqual(len(self.api("training")["rows"]), 2)
+        reopened = Workspace(self.root, self.run / "best.json")
+        status = reopened.handle("training/status")
+        self.assertTrue(status["checkpoint"])
+        self.assertEqual(status["settings"]["games"], 1)
+        self.assertEqual(status["settings"]["updates"], 1)

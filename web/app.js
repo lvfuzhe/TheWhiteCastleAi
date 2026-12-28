@@ -52,9 +52,11 @@ async function refreshModels(reset = false) {
   if (next.revision !== position?.revision) return;
   const chosen = reset ? next.selected : modelSelect.value;
   const models = next.models.map(({ id, epoch }) => {
-    const name = id === 'best.json' ? '晋级模型' : id === 'latest.json' ? '最新模型'
-      : id.startsWith('history/') ? '历史模型' : id;
-    return new Option(name + (epoch == null ? '' : ' · 第 ' + epoch + ' 代'), id);
+    const file = id.replace(/^training\//, '');
+    const local = id === file ? '' : '本地训练 · ';
+    const name = file === 'best.json' ? '晋级模型' : file === 'latest.json' ? '最新模型'
+      : file.startsWith('history/') ? '历史模型' : file;
+    return new Option(local + name + (epoch == null ? '' : ' · 第 ' + epoch + ' 代'), id);
   });
   if (!models.length) models.push(new Option('暂无可用模型', ''));
   modelSelect.replaceChildren(...models);
@@ -75,6 +77,7 @@ function updateModelControls() {
   loadModel.textContent = currentTree && !engine?.archive && modelSelect.value === engine?.selected ? '重新载入' : '载入模型';
 }
 
+document.addEventListener('training-saved', () => refreshModels().catch(() => {}));
 modelSelect.addEventListener('change', updateModelControls);
 loadModel.addEventListener('click', () => {
   if (currentTree && (rootSamples || currentTree.path.length || currentTree.placementFilter ||

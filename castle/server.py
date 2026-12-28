@@ -31,6 +31,7 @@ GET = {
     "samples",
     "samples/export",
     "training",
+    "training/status",
     "catalog",
     "memory",
     "position",
@@ -40,6 +41,11 @@ GET = {
     "bga/login",
 }
 POST = {
+    "training/start",
+    "training/pause",
+    "training/resume",
+    "training/finish",
+    "training/stop",
     "samples",
     "samples/merge",
     "samples/archives",
@@ -236,9 +242,17 @@ class Handler(BaseHTTPRequestHandler):
     do_POST = do_GET
 
 
-def create_server(port=5077, directory=DEFAULT_DIR, model=None, weight=0.0):
-    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    server.workspace = Workspace(directory, model, weight)
+class CastleServer(ThreadingHTTPServer):
+    def server_close(self):
+        super().server_close()
+        if hasattr(self, "workspace"):
+            self.workspace.training.close()
+
+
+def create_server(port=5077, directory=DEFAULT_DIR, model=None, weight=0.0, training_dir=None):
+    workspace = Workspace(directory, model, weight, training_dir)
+    server = CastleServer(("127.0.0.1", port), Handler)
+    server.workspace = workspace
     server.login = Login()
     return server
 
@@ -249,8 +263,13 @@ def main():
     cli.add_argument("--data-dir", type=Path, default=DEFAULT_DIR)
     cli.add_argument("--model", type=Path, help="initial neural export (defaults to best.json)")
     cli.add_argument("--margin-weight", type=margin_weight, default=0.0)
+    cli.add_argument(
+        "--training-dir", type=Path, help="local training output or existing checkpoint directory"
+    )
     args = cli.parse_args()
-    with create_server(args.port, args.data_dir, args.model, args.margin_weight) as server:
+    with create_server(
+        args.port, args.data_dir, args.model, args.margin_weight, args.training_dir
+    ) as server:
         print(f"http://127.0.0.1:{server.server_port}", flush=True)
         try:
             server.serve_forever()

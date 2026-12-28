@@ -1,7 +1,7 @@
 import { element } from './ui.js';
+import { initTraining } from './training-controls.js';
 
 const byId = id => document.getElementById(id);
-const panel = byId('training-panel');
 const selector = byId('training-epoch');
 const count = n => n == null ? '—' : n.toLocaleString('zh-CN');
 const number = n => Number.isFinite(n) ? n.toFixed(3) : '—';
@@ -123,10 +123,10 @@ async function refresh() {
     const last = rows.at(-1);
     byId('training-plots').hidden = !last;
     if (!last) {
-      status.textContent = data.model + ' 所在目录没有自博弈记录。请用 --model 指定训练目录下的 latest.json 或 best.json。';
+      status.textContent = '完成第一轮训练后，将在这里显示训练损失、胜率和样本使用情况。';
       return;
     }
-    status.textContent = data.model + ' 所在训练目录 · 最新第 ' + last.epoch + ' 代 · 共 ' +
+    status.textContent = data.directory + ' · 最新第 ' + last.epoch + ' 代 · 共 ' +
       count(last.totalGames) + ' 局 · 晋级模型第 ' + last.best + ' 代';
     selector.replaceChildren(...rows.map(row => new Option('第 ' + row.epoch + ' 代', row.epoch)));
     selector.value = following ? last.epoch : previous;
@@ -140,6 +140,4 @@ async function refresh() {
 }
 
 selector.addEventListener('change', render);
-byId('training-refresh').addEventListener('click', refresh);
-new MutationObserver(() => { if (!panel.hidden) refresh(); }).observe(panel, { attributeFilter: ['hidden'] });
-setInterval(() => { if (!panel.hidden && !document.hidden) refresh(); }, 30000);
+initTraining(refresh);

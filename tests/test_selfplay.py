@@ -197,7 +197,7 @@ class NeuralTests(unittest.TestCase):
             best.write_text(original)
             history.write_text(original)
             (run / "unrelated.json").write_text(original)
-            ws = Workspace(run, best)
+            ws = Workspace(run, best, training_dir=run / "training")
             request = {"revision": 0, "policy": "active", "ownStrategy": "raise-own-score"}
             self.assertEqual(ws.handle("policy")["strategies"], WIN)
             view = ws.handle("tree", {"revision": 0})

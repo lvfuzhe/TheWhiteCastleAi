@@ -4,6 +4,7 @@ import argparse
 import copy
 import json
 import math
+import os
 import random
 from collections import deque
 from pathlib import Path
@@ -126,13 +127,39 @@ def write_history(run, rows):
     tmp.replace(path)
 
 
-def train(args):
+def train(args, progress=None, check_stop=None):
     args.run.mkdir(parents=True, exist_ok=True)
+    # Also exclude a second server or a simultaneous command-line trainer.
+    with (args.run / ".training.lock").open("a+b") as lock:
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise ValueError("该目录已有训练任务运行。") from exc
+        return _train(args, progress, check_stop)
+
+
+def _train(args, progress, check_stop):
     checkpoint = args.run / "checkpoint.pt"
     if not args.resume:
-        check(not any(args.run.iterdir()), "训练目录非空，请用 --resume 续训或选择空目录。")
+        check(
+            all(p.name == ".training.lock" for p in args.run.iterdir()),
+            "训练目录非空，请用 --resume 续训或选择空目录。",
+        )
     torch.manual_seed(args.seed)
     net = Network()
+    if not args.resume and getattr(args, "initial_model", None):
+        initial = Policy.load(args.initial_model)
+        check(hasattr(initial, "net"), "初始模型需要策略价值网络。")
+        net.load_state_dict(initial.net.state_dict())
+        del initial
     champion = copy.deepcopy(net)
     optimizer = torch.optim.AdamW(net.parameters(), lr=args.lr if args.lr is not None else 0.0003)
     replay = deque(maxlen=args.capacity)
@@ -174,13 +201,25 @@ def train(args):
         f"parameters={sum(p.numel() for p in net.parameters())} seed={seed} resumedEpoch={epoch} lr={lr}",
         flush=True,
     )
-    with Arena(policy, best, args.workers) as arena:
+    with Arena(policy, best, args.workers, check_stop) as arena:
         start_epoch = epoch + 1
+
+        def notify(stage, done, target, **details):
+            if progress:
+                progress(
+                    stage=stage,
+                    done=done,
+                    target=target,
+                    epoch=epoch,
+                    round=epoch - start_epoch + 1,
+                    **details,
+                )
+
         for epoch in range(start_epoch, start_epoch + args.epochs):
             rng = random.Random(f"train:{seed}:{epoch}")
             seeds = [rng.randrange(1, 2**30) for _ in range(args.games)]
             decisions = 0
-            for game in arena.run("play", seeds, args.simulations):
+            for game in arena.run("play", seeds, args.simulations, notify if progress else None):
                 decisions += len(game)
                 replay.extend(game)
             net.train()
@@ -195,13 +234,18 @@ def train(args):
                 else []
             )
             losses = []
+            notify("update", 0, updates, searchSamples=len(extra))
             for index in range(updates):
                 examples = [training_example(row) for row in extra[index::updates]]
                 examples.extend(rng.sample(pool, size - len(examples)))
                 losses.append(update(net, optimizer, examples))
+                notify("update", index + 1, updates, loss=losses[-1], searchSamples=len(extra))
             net.eval()
             start = 2**30 + rng.randrange(2**30 - args.eval_games)
-            stats = arena.evaluate(range(start, start + args.eval_games), args.simulations)
+            stats = arena.evaluate(
+                range(start, start + args.eval_games), args.simulations, notify if progress else None
+            )
+            notify("save", 0, 1)
             if total is not None:
                 total += args.games
             if epoch == 1:
@@ -219,6 +263,10 @@ def train(args):
                 batchSize=args.batch_size,
                 capacity=args.capacity,
                 simulations=args.simulations,
+                workers=args.workers,
+                evalGames=args.eval_games,
+                sampleShare=share,
+                requestedUpdates=args.updates,
                 marginWeight=policy.margin_weight,
                 decisions=decisions,
                 replay=len(replay),
@@ -253,6 +301,15 @@ def train(args):
             rows.append(report)
             write_history(args.run, rows)
             print(json.dumps(report), flush=True)
+            notify(
+                "saved",
+                1,
+                1,
+                totalGames=total,
+                searchSamples=len(extra),
+                loss=report["loss"],
+                best=best_epoch,
+            )
     return report
 
 
@@ -271,6 +328,9 @@ def parse_args(argv=None):
     )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--resume", action="store_true")
+    mode.add_argument(
+        "--initial-model", type=Path, help="initialize a new run from exported neural weights"
+    )
     mode.add_argument("--evaluate", type=Path, metavar="MODEL")
     parser.add_argument(
         "--margin-weight", type=margin_weight, default=0.0, help="PUCT margin bonus bound (0 to 0.005)"

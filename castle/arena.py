@@ -3,7 +3,9 @@
 import math
 import multiprocessing
 import random
+from collections import deque
 from concurrent.futures import ProcessPoolExecutor
+from itertools import islice
 
 import numpy as np
 import torch
@@ -16,7 +18,7 @@ from .state import FINISHED, check, new_game, outcome
 from .tree import decision_moves
 
 
-def duel(seed, policies, simulations, trace=None, monitor=None):
+def duel(seed, policies, simulations, trace=None, monitor=None, check_stop=None):
     s = new_game(seed)
     # Neither spending more search nor drawing a card should change the actual dice.
     rolls = random.Random(f"rolls:{seed}")
@@ -24,6 +26,8 @@ def duel(seed, policies, simulations, trace=None, monitor=None):
     search = random.Random(f"search:{seed}")
     play = random.Random(f"play:{seed}")
     for _ in range(1024):
+        if check_stop:
+            check_stop()
         if s.phase == FINISHED:
             return outcome(s)
         if s.chance:
@@ -56,20 +60,20 @@ def duel(seed, policies, simulations, trace=None, monitor=None):
     raise ValueError("对局行动数超出上限。")
 
 
-def self_play(policy, seed, simulations):
+def self_play(policy, seed, simulations, check_stop=None):
     check(simulations > 0 and hasattr(policy, "predict"), "需要策略价值网络和正数搜索次数。")
     trace = []
-    a, b, win = duel(seed, (policy, policy), simulations, trace)
+    a, b, win = duel(seed, (policy, policy), simulations, trace, check_stop=check_stop)
     target = (a + b) / (2 * SCORE_SCALE) - 0.5
     margin = (a - b) / MARGIN_SCALE
     labels = np.array([[win, margin, target], [1 - win, -margin, target]], dtype=np.float32)
     return [(*observation, pi, labels[seat]) for seat, observation, pi in trace]
 
 
-def pair(policy, opponent, seed, simulations):
+def pair(policy, opponent, seed, simulations, check_stop=None):
     left, right = [], []
-    a, b, first = duel(seed, (policy, opponent), simulations, monitor=(0, left))
-    c, d, second = duel(seed, (opponent, policy), simulations, monitor=(1, right))
+    a, b, first = duel(seed, (policy, opponent), simulations, monitor=(0, left), check_stop=check_stop)
+    c, d, second = duel(seed, (opponent, policy), simulations, monitor=(1, right), check_stop=check_stop)
     totals = diagnostics(left, first) + diagnostics(right, 1 - second)
     return first, 1 - second, (a - b + d - c) / 2, totals
 
@@ -107,29 +111,31 @@ def summarize(pairs):
     }
 
 
-def _initialize(policy, champion):
+def _initialize(players, check_stop):
     global _players
     torch.set_num_threads(1)
-    _players = (policy, champion)
+    _players = (players, check_stop)
 
 
-def _run(job, players):
+def _run(job, players, check_stop):
     mode, seed, simulations = job
     policy, champion = players
     if mode == "play":
-        return self_play(policy, seed, simulations)
-    return pair(policy, BASELINE if mode == "baseline" else champion, seed, simulations)
+        return self_play(policy, seed, simulations, check_stop)
+    return pair(policy, BASELINE if mode == "baseline" else champion, seed, simulations, check_stop)
 
 
 def _worker(job):
-    return _run(job, _players)
+    return _run(job, *_players)
 
 
 class Arena:
     """Share CPU parameters between rounds. Update only after all results have returned."""
 
-    def __init__(self, policy, champion, workers):
+    def __init__(self, policy, champion, workers, check_stop=None):
+        self.check_stop = check_stop
         self.players = policy, champion
+        self.workers = workers
         self.pool = None
         if workers > 1:
             for player in self.players:
@@ -139,7 +145,7 @@ class Arena:
                 workers,
                 mp_context=multiprocessing.get_context("spawn"),
                 initializer=_initialize,
-                initargs=self.players,
+                initargs=(self.players, self.check_stop),
             )
 
     def __enter__(self):
@@ -149,12 +155,28 @@ class Arena:
         if self.pool:
             self.pool.shutdown(cancel_futures=True)
 
-    def run(self, mode, seeds, simulations):
-        jobs = [(mode, seed, simulations) for seed in seeds]
-        if self.pool:
-            return self.pool.map(_worker, jobs)
-        return (_run(job, self.players) for job in jobs)
+    def run(self, mode, seeds, simulations, progress=None):
+        # Keep at most one job per worker in flight. Pausing must not queue a whole epoch.
+        jobs = iter((mode, seed, simulations) for seed in seeds)
+        if progress:
+            progress(mode, 0, len(seeds))
+        if not self.pool:
+            for i, job in enumerate(jobs, 1):
+                yield _run(job, self.players, self.check_stop)
+                if progress:
+                    progress(mode, i, len(seeds))
+            return
+        pending = deque(self.pool.submit(_worker, job) for job in islice(jobs, self.workers))
+        done = 0
+        while pending:
+            yield pending.popleft().result()
+            done += 1
+            if progress:
+                progress(mode, done, len(seeds))
+            job = next(jobs, None)
+            if job is not None:
+                pending.append(self.pool.submit(_worker, job))
 
-    def evaluate(self, seeds, simulations):
+    def evaluate(self, seeds, simulations, progress=None):
         modes = ("baseline", "champion") if self.players[1] else ("baseline",)
-        return {mode: summarize(list(self.run(mode, seeds, simulations))) for mode in modes}
+        return {mode: summarize(list(self.run(mode, seeds, simulations, progress))) for mode in modes}
