@@ -143,6 +143,7 @@ def describe(tree, node, trail, opts, revision, pending=False):
     for a in view["actions"]:
         e = node.edges[a["link"]]
         a.update(
+            networkWin=e.target.prediction.win if e.target and e.target.prediction else None,
             result=(e.target.stats if e.target else Stats()).result(e.id),
             reply=reply(tree, node, opts, e),
             reducedExploration=bool(
@@ -180,6 +181,17 @@ def describe(tree, node, trail, opts, revision, pending=False):
         else None
     )
     view.update(
+        rolloutMode=tree.rollout_mode,
+        terminalStats={
+            "total": node.stats.n,
+            "natural": node.stats.tree_terminals,
+            "rollouts": node.stats.n - node.stats.tree_terminals,
+            "meanDepth": node.stats.depth_sum / node.stats.n if node.stats.n else 0,
+            "maxDepth": node.stats.max_depth,
+            "perSecond": getattr(tree, "terminals_per_second", None),
+        }
+        if tree.rollout_mode
+        else None,
         puct=tree.puct,
         marginWeight=tree.margin_weight,
         inferenceDevice=getattr(tree.policy, "device", None),

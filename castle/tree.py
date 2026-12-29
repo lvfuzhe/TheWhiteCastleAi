@@ -64,8 +64,14 @@ class Stats:
     opponent: float = 0
     wins: float = 0
     squares: float = 0
+    tree_terminals: int = 0
+    depth_sum: int = 0
+    max_depth: int = 0
 
-    def add(self, v):
+    def add(self, v, depth=0, natural_terminal=False):
+        self.tree_terminals += int(natural_terminal)
+        self.depth_sum += depth
+        self.max_depth = max(depth, self.max_depth)
         self.n += 1
         self.own += v.own
         self.opponent += v.opponent
@@ -218,6 +224,7 @@ class Tree:
         self.policy = policy
         self.margin_weight = getattr(policy, "margin_weight", 0.0)
         self.puct = hasattr(policy, "predict") and strategies == ("win-rate", "win-rate")
+        self.rollout_mode = None
         self.root = Node(s, s if s.phase == ROUND_END else None)
         self.rng = random.Random(s.random)
         self.filters = {}

@@ -206,11 +206,20 @@
             <label><span>搜索推理设备</span>
               <select id="search-device" disabled></select>
             </label>
+            <label><span>终局模拟策略</span>
+              <select id="rollout-mode" disabled>
+                <option value="low">神经网络 · 低温 0.5</option>
+                <option value="sample">神经网络 · 原概率</option>
+                <option value="greedy">神经网络 · 贪心</option>
+                <option value="heuristic">旧版启发式 UCT</option>
+              </select>
+            </label>
             <button class="button execute" id="load-model" disabled>重新载入</button>
           </div>
           <p id="model-info" hidden></p>
           <p id="search-performance" hidden></p>
           <p id="policy-hint"></p>
+          <p id="terminal-stats" hidden></p>
           <p id="model-update" role="status" hidden></p>
           <div class="search-controls">
             <button class="button start" id="start" disabled>开始搜索</button>

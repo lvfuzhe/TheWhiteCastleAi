@@ -12,7 +12,7 @@ from .editor import validate
 from .policy import BASELINE, Policy
 from .rewards import pump
 from .rules import SampleRandom
-from .search import Search, margin_weight
+from .search import ROLLOUTS, Search, margin_weight
 from .state import DRAFT, ROUND_END, Die, Player, State, check
 from .tree import Stats, Value, goals, options
 
@@ -100,7 +100,7 @@ class Legacy:
             if e["visits"] and e["target"]:
                 child = self.totals(e["target"])
                 if child.n:
-                    for j, x in enumerate(astuple(child)):
+                    for j, x in enumerate(astuple(child)[:5]):
                         sums[j] += x * e["visits"] / child.n
         scale = n["samples"] / sums[0] if sums[0] else 0
         result = Stats(n["samples"], *(x * scale for x in sums[1:]))
@@ -165,6 +165,9 @@ def checkpoint(tree):
             )
         return {
             "stats": astuple(node.stats),
+            "network": [node.prediction, [e.prior for e in node.edges.values()]]
+            if node.prediction is not None
+            else None,
             "direct": astuple(node.direct),
             "edges": edges,
             "proof": [node.value, node.best.link if node.best else None] if node.certificate else None,
@@ -176,6 +179,7 @@ def checkpoint(tree):
 
     return {
         "root": capture(tree.root),
+        "rolloutMode": tree.rollout_mode,
         "sampleSource": tree.sample_source,
         "modified": tree.modified,
         "serial": tree.serial,
@@ -194,6 +198,8 @@ def restore(s, saved):
     if policy is not BASELINE:
         policy.info = cp.get("modelInfo")
     tree = Search(s, goals(saved["settings"]), policy)
+    tree.rollout_mode = cp.get("rolloutMode")
+    check(tree.rollout_mode is None or (tree.puct and tree.rollout_mode in ROLLOUTS), "存档模拟策略无效。")
     tree.margin_weight = margin_weight(cp.get("marginWeight", 0.0))
     tree.sample_source = cp.get("sampleSource")
     tree.modified = cp.get("modified", True)
@@ -238,6 +244,11 @@ def restore(s, saved):
                 read(tree.follow(node, e), target)
         check(not original and (node.kind != "decision" or tree.allowed(node)), "搜索存档动作与规则不符。")
         node.restricted = record.get("restricted", False)
+        if record.get("network"):
+            prediction, priors = record["network"]
+            node.prediction = Value(*prediction)
+            for edge, prior in zip(node.edges.values(), priors, strict=True):
+                edge.prior = prior
         node.biased = record.get("biased", True)
         if record.get("proof"):
             value, link = record["proof"]
@@ -253,6 +264,8 @@ def restore(s, saved):
                     break
 
     read(tree.root, cp["root"])
+    # Rebuilding nodes allocated temporary links, all replaced by archived IDs.
+    tree.serial = cp["serial"]
     return tree
 
 

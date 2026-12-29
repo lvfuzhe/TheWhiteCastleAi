@@ -269,6 +269,12 @@ class NeuralTests(unittest.TestCase):
             ws.handle("tree/branch", dict(request, id=first, closed=True))
             job = dict(request, id="compare", actions=[second], samples=3)
             frame = list(ws.start(job, True))[-1]
+            view = frame["tree"]
+            self.assertEqual(view["rolloutMode"], "low")
+            self.assertEqual(view["terminalStats"]["total"], 3)
+            self.assertGreater(view["terminalStats"]["rollouts"], 0)
+            self.assertGreaterEqual(view["terminalStats"]["meanDepth"], 1)
+            self.assertEqual(ws.tree.root.stats.wins, int(ws.tree.root.stats.wins))
             self.assertEqual(frame["tree"]["recommendations"]["leader"], second)
             info = ws.handle(
                 "search/archives",
@@ -284,12 +290,37 @@ class NeuralTests(unittest.TestCase):
             ws.margin_weight = 0.0
             saved = ws.handle("search/archives/load", {"revision": 0, "id": info["id"]})
             self.assertEqual(saved["tree"]["marginWeight"], 0.005)
+            self.assertEqual(saved["tree"]["rolloutMode"], "low")
+            for key in ("total", "natural", "rollouts", "meanDepth", "maxDepth"):
+                self.assertEqual(saved["tree"]["terminalStats"][key], view["terminalStats"][key])
             self.assertEqual(saved["settings"]["ownStrategy"], "win-rate")
             self.assertEqual(saved["tree"]["result"], frame["tree"]["result"])
             self.assertEqual(saved["tree"]["modelInfo"], root["modelInfo"])
             restored = list(ws.start(dict(job, revision=1, policy="active"), True))[-1]["tree"]
             self.assertEqual(restored["actions"], expected["actions"])
             self.assertEqual(restored["result"], expected["result"])
+            # A pre-rollout PUCT archive can be inspected, but never extended with terminal statistics.
+            ws.tree.rollout_mode = None
+            with self.assertRaisesRegex(ValueError, "旧网络估值"):
+                ws.start(dict(job, revision=1, policy="active"), True)
+
+    def test_web_terminal_modes_do_not_change_training(self):
+        from threading import Event
+
+        from castle.tree import options
+
+        for mode in ("low", "sample", "greedy"):
+            tree = Search(new_game(31), WIN, self.policy)
+            tree.rollout_mode = mode
+            with patch.object(tree, "terminal", wraps=tree.terminal) as score:
+                sample = tree.sample(tree.root, [], 42, None, options(None), Event())
+                score.assert_called_once()
+                self.assertIn(sample[2].win, (0, 1))
+                self.assertEqual(sample[1].prediction.win, 0.5)
+                tree.commit(0, sample)
+                self.assertEqual(tree.root.stats.mean().win, sample[2].win)
+            with patch.object(tree, "finish_game", side_effect=AssertionError):
+                tree.puct_sample(tree.root, [], random.Random(7))
 
     def test_parallel_reproducibility_and_worker_updates(self):
         with Arena(self.policy, None, workers=2) as arena:

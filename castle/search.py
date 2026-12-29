@@ -9,6 +9,8 @@ from .rules import random_result, resolve, step
 from .state import FINISHED, check
 from .tree import Tree, Value, decision_moves, placement_key
 
+ROLLOUTS = ("low", "sample", "greedy")
+
 
 def margin_weight(raw):
     weight = float(raw)
@@ -75,13 +77,56 @@ class Search(Tree):
 
         return max(pool, key=score)
 
-    def puct_sample(self, focus, trail, chance, first=None, stop=None):
+    def finish_game(self, node, rng, chance, stop):
+        """Play beyond the frontier without counting rollout actions as tree visits."""
+        s = node.state.clone()
+        for _ in range(1024):
+            if stop.is_set():
+                raise InterruptedError
+            if s.phase == FINISHED:
+                return self.terminal(s)
+            if s.chance:
+                result = random_result(s, chance)
+                if node:
+                    node = next((e.target for e in node.edges.values() if e.result == result), None)
+                if node:
+                    s = node.state.clone()
+                else:
+                    resolve(s, result)
+                continue
+            edges = self.allowed(node) if node else None
+            moves = [e.move for e in edges] if edges else decision_moves(s)
+            if not edges and s.placement:
+                moves = self.filtered_moves(s, moves)
+            if len(moves) == 1:
+                index = 0
+            elif node and node.exact and node.best in edges:
+                index = edges.index(node.best)
+            else:
+                probs = (
+                    [e.prior for e in edges]
+                    if node and node.prediction is not None
+                    else self.policy.rank(s, moves)
+                )
+                if self.rollout_mode == "greedy":
+                    index = max(range(len(moves)), key=probs.__getitem__)
+                else:
+                    weights = [p * p for p in probs] if self.rollout_mode == "low" else probs
+                    index = rng.choices(range(len(moves)), weights if sum(weights) else None)[0]
+            node = edges[index].target if edges else None
+            if node:
+                s = node.state.clone()
+            else:
+                step(s, moves[index])
+        raise ValueError("终局模拟超过动作上限。")
+
+    def puct_sample(self, focus, trail, chance, first=None, stop=None, rollout_rng=None):
         path = list(trail)
         node = focus
         while True:
             if stop is not None and stop.is_set():
                 raise InterruptedError
-            if node.kind == "terminal" or (node is not focus and node.exact):
+            if node.kind == "terminal" or (rollout_rng is None and node is not focus and node.exact):
                 value = node.value
                 break
             if node.kind == "chance":
@@ -89,14 +134,18 @@ class Search(Tree):
             else:
                 if node.prediction is None:
                     self.expand_policy(node)
-                if node is not focus and not node.stats.n:
-                    value = node.prediction
+                if node is not focus and not node.stats.n and not node.exact:
+                    value = (
+                        node.prediction
+                        if rollout_rng is None
+                        else self.finish_game(node, rollout_rng, chance, stop)
+                    )
                     break
                 edge = first or (node.best if node.exact else self.puct_edge(node))
                 first = None
             path.append((node, edge))
             node = self.follow(node, edge)
-        return path, node, value, "puct", 0
+        return path, node, value, "terminal-puct" if rollout_rng is not None else "puct", 0
 
     def visit_policy(self, simulations, rng, noise=False):
         """Search a fresh decision and return the aligned training example and visit policy."""
@@ -189,7 +238,8 @@ class Search(Tree):
 
     def sample(self, focus, trail, seed, first, opts, stop):
         if self.puct:
-            return self.puct_sample(focus, trail, random.Random(seed), first, stop)
+            rng = random.Random(f"rollout:{seed}") if self.rollout_mode else None
+            return self.puct_sample(focus, trail, random.Random(seed), first, stop, rng)
         rng = random.Random(seed)
         chance = random.Random(seed)
         node = focus
@@ -252,7 +302,9 @@ class Search(Tree):
     def commit(self, trail_length, sample):
         path, leaf, value, mode, reused = sample
         self.borrowed += reused
-        leaf.stats.add(value)
+        full = mode == "terminal-puct"
+        natural = full and leaf.kind == "terminal"
+        leaf.stats.add(value, natural_terminal=natural)
         if leaf.kind == "chance":
             leaf.direct.add(value)
         self.backup(leaf)
@@ -261,7 +313,7 @@ class Search(Tree):
             node, e = path[i]
             if i < trail_length:
                 node.biased = True
-            node.stats.add(value)
+            node.stats.add(value, len(path) - i if full else 0, natural)
             e.visits += 1
             if mode == "verify":
                 e.reviews += 1
@@ -272,7 +324,7 @@ class Search(Tree):
             else:
                 line.append(e.id)
             self.backup(node)
-            if mode != "puct" and node.state.placement:
+            if not self.puct and node.state.placement:
                 commands = tuple(reversed(line))
                 count = node.trials.get(commands, 0) + 1
                 node.trials[commands] = count

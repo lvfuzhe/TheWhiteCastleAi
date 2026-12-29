@@ -14,7 +14,7 @@ from .history import model_files, model_version, read_history, run_directory
 from .policy import BASELINE, MODEL, Policy
 from .report import describe
 from .rules import generate
-from .search import Search, margin_weight
+from .search import ROLLOUTS, Search, margin_weight
 from .state import check
 from .storage import DEFAULT_DIR, Store
 from .training import Training
@@ -47,6 +47,7 @@ class Workspace:
         self.collection_error = None
         check(device in DEVICES, "请选择有效的推理设备。")
         self.device = device
+        self.search_mode = "low"
         self.initial_model = self.model = model or default_model()
         original = run_directory(self.initial_model)
         bundled = (MODEL.parent / "puct").resolve()
@@ -115,18 +116,25 @@ class Workspace:
             "models": choices,
             "devices": available(),
             "device": self.device,
+            "searchMode": self.search_mode,
             "selected": selected,
             "updated": updated,
             "archive": self.archive_options is not None,
         }
 
-    def model_tree(self, path, device):
+    def model_tree(self, path, device, mode=None):
+        mode = mode or self.search_mode
+        if mode == "heuristic":
+            return Search(self.root, GOALS)
+        check(mode in ROLLOUTS, "未知终局模拟策略。")
         check(path.is_file(), "未找到晋级模型，请先训练或选择已有的神经网络。")
         policy = Policy.load(path)
         check(hasattr(policy, "predict"), "新搜索需要策略价值网络，请选择神经网络模型。")
         policy.margin_weight = self.margin_weight
         policy.use_device(device)
-        return Search(self.root, GOALS, policy)
+        tree = Search(self.root, GOALS, policy)
+        tree.rollout_mode = mode
+        return tree
 
     def search_options(self, data):
         return options(self.archive_options if request_policy(data) == "active" else data.get("options"))
@@ -135,7 +143,9 @@ class Workspace:
         # New browser searches have one objective. Loaded archives keep their original settings.
         mode = request_policy(data)
         if mode == "active":
-            if self.tree is None or (self.archive_options is None and not self.tree.puct):
+            if self.tree is None or (
+                self.archive_options is None and not self.tree.puct and self.search_mode != "heuristic"
+            ):
                 self.tree = self.model_tree(self.model, self.device)
             return self.tree
         strategies = goals(data)
@@ -152,6 +162,8 @@ class Workspace:
                 if hasattr(policy, "use_device"):
                     policy.use_device(self.device)
             self.tree = Search(self.root, strategies, policy)
+            if self.tree.puct:
+                self.tree.rollout_mode = self.search_mode if self.search_mode in ROLLOUTS else "low"
             self.archive_options = None
         return self.tree
 
@@ -248,7 +260,10 @@ class Workspace:
                 model = self.available_models().get(data["id"])
                 check(model is not None, "模型不存在，请刷新后重试。")
                 device = data.get("device", self.device)
-                tree = self.model_tree(model, device)
+                mode = data.get("searchMode", "low")
+                check(mode in (*ROLLOUTS, "heuristic"), "未知搜索策略。")
+                tree = self.model_tree(model, device, mode)
+                self.search_mode = mode
                 self.model, self.device = model, device
                 return self.replace(self.root, tree)
             if path == "position":
@@ -304,6 +319,9 @@ class Workspace:
             check(isinstance(data["id"], str) and data["id"], "缺少搜索编号。")
             opts = self.search_options(data)
             tree = self.analysis(data)
+            check(
+                not tree.puct or tree.rollout_mode, "旧网络估值存档仅供查看，请重新载入模型后开始终局搜索。"
+            )
             job = tree.job(data, opts, compare)
             self.running = data["id"]
             self.stop = Event()
@@ -326,7 +344,9 @@ class Workspace:
                     last = done
                 if tree.puct:
                     count = tree.policy.predictions - before
-                    tree.inferences_per_second = round(count / (perf_counter() - started), 1)
+                    elapsed = perf_counter() - started
+                    tree.inferences_per_second = round(count / elapsed, 1)
+                    tree.terminals_per_second = round(done / elapsed, 2)
                 frame = {
                     "status": status,
                     "iterations": tree.root.stats.n,

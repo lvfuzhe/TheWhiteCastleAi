@@ -160,7 +160,8 @@ fieldset { border: 0; margin: 0; padding: 0; min-inline-size: 0; }
 .analysis-head { padding: 12px 17px 9px; }
 .analysis-title, .search-controls { display: flex; align-items: center; gap: 8px; }
 .analysis-title { flex-wrap: wrap; justify-content: space-between; }
-.model-controls { margin-top: 8px; display: grid; grid-template-columns: minmax(0, 1fr) minmax(97px, .45fr) auto; gap: 8px; align-items: end; }
+.model-controls { margin-top: 8px; display: grid; grid-template-columns: minmax(0, 1fr) minmax(97px, .55fr); gap: 8px; align-items: end; }
+#terminal-stats { color: #e5d8ad; font-size: .83rem; line-height: 1.6; }
 .model-controls span { color: #d5d2c1; }
 .model-controls select { color: #faf5e9; border-color: #646b5d; background: #343a31; font-size: .83rem; }
 .model-controls .button { min-height: 35px; }

@@ -16,6 +16,7 @@ const currentColumn = byId('current-tree-column');
 const modelSelect = byId('model-select');
 const loadModel = byId('load-model');
 const searchDevice = byId('search-device');
+const rolloutMode = byId('rollout-mode');
 let engine;
 const configurationList = byId('configuration-list');
 const searchArchiveList = byId('search-archive-list');
@@ -39,6 +40,15 @@ function showPolicyHint() {
   const tree = currentTree;
   const hint = byId('policy-hint');
   const performance = byId('search-performance');
+  const stats = tree?.terminalStats;
+  const summary = byId('terminal-stats');
+  summary.hidden = !stats;
+  if (stats) {
+    summary.textContent = '当前节点 · 终局 ' + formatter.format(stats.total) +
+      ' 次（树内直达 ' + formatter.format(stats.natural) + ' · 叶后模拟 ' + formatter.format(stats.rollouts) +
+      '） · 树内深度 平均 ' + stats.meanDepth.toFixed(1) + ' / 最深 ' + stats.maxDepth +
+      (stats.perSecond == null ? '' : ' · 本次 ' + stats.perSecond + ' 局/秒');
+  }
   performance.hidden = !tree?.inferenceDevice;
   if (!performance.hidden) performance.textContent = [performanceText(tree), tree.inferenceWarning].filter(Boolean).join(' · ');
   if (!tree) {
@@ -47,9 +57,12 @@ function showPolicyHint() {
   }
   const archive = engine?.archive ? '存档内权重 · ' : '';
   const bonus = tree.marginWeight ? ' · 分差探索系数 ' + tree.marginWeight : '';
+  const strategy = Array.from(rolloutMode.options).find(o => o.value === tree.rolloutMode)?.textContent;
   hint.textContent = tree.puct
-    ? archive + '双方胜率优先 · 同胜率看终局分差 · 未解局面按 PUCT 访问次数推荐' + bonus
-    : '旧搜索存档 · 沿用原目标和模拟策略。载入神经网络可重新分析根盘面。';
+    ? tree.rolloutMode
+      ? archive + strategy + ' · 100% 模拟到终局 · 未解局面按 PUCT 访问次数推荐' + bonus
+      : '旧网络估值存档仅供查看。请重新载入模型，开始新的终局搜索。'
+    : engine?.archive ? '旧搜索存档 · 沿用原目标和模拟策略。' : '旧版启发式 UCT · 模拟到终局';
 }
 
 async function refreshModels(reset = false) {
@@ -66,7 +79,10 @@ async function refreshModels(reset = false) {
   if (!models.length) models.push(new Option('暂无可用模型', ''));
   modelSelect.replaceChildren(...models);
   if (models.some(item => item.value === chosen)) modelSelect.value = chosen;
-  if (reset || !engine) deviceOptions(searchDevice, next.devices, next.device);
+  if (reset || !engine) {
+    deviceOptions(searchDevice, next.devices, next.device);
+    rolloutMode.value = next.searchMode;
+  }
   engine = next;
   const update = byId('model-update');
   update.textContent = next.updated
@@ -80,6 +96,11 @@ async function refreshModels(reset = false) {
 
 function updateModelControls() {
   searchDevice.disabled = modelSelect.disabled = loadModel.disabled = busy || Boolean(activeSearch) || dirty || !position || !modelSelect.value;
+  rolloutMode.disabled = loadModel.disabled;
+  if (rolloutMode.value !== engine?.searchMode) {
+    loadModel.textContent = '应用策略';
+    return;
+  }
   loadModel.textContent = currentTree && !engine?.archive && modelSelect.value === engine?.selected
     ? searchDevice.value === engine.device ? '重新载入' : '应用设备' : '载入模型';
 }
@@ -87,12 +108,14 @@ function updateModelControls() {
 document.addEventListener('training-saved', () => refreshModels().catch(() => {}));
 modelSelect.addEventListener('change', updateModelControls);
 searchDevice.addEventListener('change', updateModelControls);
+rolloutMode.addEventListener('change', updateModelControls);
 loadModel.addEventListener('click', () => {
   if (currentTree && (rootSamples || currentTree.path.length || currentTree.placementFilter ||
       currentTree.actions.some(action => action.closed)) &&
       !confirm('载入模型将保留根盘面，清空当前搜索树、分支设置和采样。请先保存需要保留的搜索。继续载入？')) return;
   runWorkspaceRequest(async () => {
-    const response = await request('/api/policy/select', { revision: position.revision, id: modelSelect.value, device: searchDevice.value });
+    const response = await request('/api/policy/select', { revision: position.revision, id: modelSelect.value,
+      device: searchDevice.value, searchMode: rolloutMode.value });
     await showNewPosition(await response.json());
   });
 });
@@ -401,7 +424,8 @@ function updateControls() {
   for (const button of treeColumns.querySelectorAll('.ancestor-tree-column button')) button.disabled = locked;
   byId('roll-dice-fields').disabled = locked;
   const depth = currentTree?.path.length ?? 0;
-  const pathEnabled = !currentTree?.pathClosed && !currentTree?.pathFiltered;
+  const pathEnabled = !currentTree?.pathClosed && !currentTree?.pathFiltered &&
+    !(currentTree?.puct && !currentTree.rolloutMode);
   const canCompare = currentTree?.kind === 'decision' && pathEnabled;
   const canSearch = currentTree?.kind !== 'terminal' && pathEnabled;
   byId('start').disabled = locked || !canSearch;
@@ -494,13 +518,16 @@ function renderActions(previousSelections = []) {
         toggleBranch(action.id, true, below);
       });
     }
-    const labels = currentTree?.puct
+    const labels = currentTree?.rolloutMode ? [...terminalLabels, '网络预测胜率', '终局与预测差'] : currentTree?.puct
       ? ['己方估分', '对手估分', '平均分差', '估计胜率', '分差标准差'] : terminalLabels;
     const terminalValues = labels.map((_, i) => element('strong', i === 2 ? 'margin' : '', '—'));
     const terminal = element('p', 'action-terminal',
       ...labels.map((label, i) => element('span', '', label + ' ', terminalValues[i])));
     terminal.children[3].title = '根据当前各分支的访问次数加权，包含探索和早期模拟样本';
-    terminal.lastChild.title = '根据搜索样本估算，供比较用';
+    if (currentTree?.rolloutMode) {
+      terminal.children[6].title = '动作后决策节点的网络估值，随机节点和终局无预测';
+      terminal.children[7].title = '终局模拟胜率减去网络预测胜率。小样本差异可能很大。';
+    } else terminal.lastChild.title = '根据搜索样本估算，供比较用';
     const scope = element('span');
     const value = element('strong');
     const margin = element('strong');
@@ -596,7 +623,7 @@ function showTree(next) {
     }
   }
   const samePath = currentTree?.path.join() === next.path.join();
-  const sameActions = samePath && currentTree.puct === next.puct && currentTree.actions.map(item => item.id + ':' + Boolean(item.closed)).join()
+  const sameActions = samePath && currentTree.puct === next.puct && currentTree.rolloutMode === next.rolloutMode && currentTree.actions.map(item => item.id + ':' + Boolean(item.closed)).join()
     === next.actions.map(item => item.id + ':' + Boolean(item.closed)).join();
   const sameFilter = (currentTree?.placementFilter ?? []).join() === (next.placementFilter ?? []).join();
   const checked = samePath && sameFilter
@@ -630,7 +657,7 @@ function showTree(next) {
     : chance ? (next.roundRoll ? '轮末随机骰点' : '随机节点') + ' · ' + formatter.format(next.naturalVisits) + ' 次自然抽样'
     : next.path.length ? (next.hand ? '第 ' + next.hand + ' 手' : '开局选牌') + ' · ' + seatNames[next.seat] + '行动' : '当前局面';
   byId('tree-info').textContent = summary + ' · ' + formatter.format(next.samples) + ' 个搜索样本'
-    + (next.result.own === null ? '' : (next.puct ? ' · 预计均分 ' : ' · 终局均分 ') + next.result.own.toFixed(1) + ' / ' + next.result.opponent.toFixed(1))
+    + (next.result.own === null ? '' : (next.puct && !next.rolloutMode ? ' · 预计均分 ' : ' · 终局均分 ') + next.result.own.toFixed(1) + ' / ' + next.result.opponent.toFixed(1))
     + (next.proofPending ? ' · 正在求解末两手' : '')
     + (next.pathClosed ? ' · 路径经过已关闭分支' : next.pathFiltered ? ' · 路径经过筛选外的主行动' : '');
   showGardenSettlement(next);
@@ -677,7 +704,9 @@ function showTree(next) {
       result.own.toFixed(1), result.opponent.toFixed(1), formatMargin(result.margin),
       (result.winRate * 100).toFixed(1) + '%', result.marginDeviation?.toFixed(1),
       result.marginConfidence == null ? null : (result.margin - result.marginConfidence).toFixed(1)
-        + ' 至 ' + (result.margin + result.marginConfidence).toFixed(1)
+        + ' 至 ' + (result.margin + result.marginConfidence).toFixed(1),
+      formatReplyWinRate(action.networkWin),
+      action.networkWin == null ? null : ((result.winRate - action.networkWin) * 100).toFixed(1) + ' 个百分点'
     ] : [];
     row.terminalValues.forEach((value, i) => { value.textContent = values[i] ?? '—'; });
     showReply(row.reply, action?.reply);
