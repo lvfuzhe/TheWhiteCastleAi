@@ -109,7 +109,8 @@ class TrainingWebTests(unittest.TestCase):
         self.assertEqual((job["totalGames"], job["offlineGames"]), (3, 0))
         rows = self.api("training")["rows"]
         self.assertEqual([row["importedGames"] for row in rows], [1, 1])
-        self.assertEqual(rows[-1]["heuristicAlpha"], 0.9997)
+        remaining = json.loads(BUNDLED.read_text())["weights"].get("priorRemaining", 10000)
+        self.assertEqual(rows[-1]["heuristicAlpha"], max(0, remaining - 3) / 10000)
         self.rejected("training/start", {"resume": True, "settings": settings, "mode": "offline"})
 
     @unittest.skipUnless(TRAINING, "需要 PyTorch")
@@ -161,10 +162,8 @@ class TrainingWebTests(unittest.TestCase):
         self.assertTrue(saved["checkpoint"])
         self.assertEqual(saved["progress"]["stage"], "saved")
         self.assertEqual(len(self.api("training")["rows"]), 1)
-        original = json.loads(BUNDLED.read_text())["weights"]
-        self.assertEqual(
-            json.loads((self.run / "history" / "epoch-000000.json").read_text())["weights"], original
-        )
+        self.assertFalse((self.run / "history").exists())
+        self.assertTrue((self.run / "best.json").is_file())
         self.rejected("training/start", payload)
 
         settings.update(epochs=1, games=1, lr=None)

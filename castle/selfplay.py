@@ -18,7 +18,7 @@ from torch.nn.utils.rnn import pad_sequence
 from .arena import Arena, summarize
 from .dataset import Dataset, action_key, restore_state
 from .devices import DEVICES, fallback, resolve
-from .history import games_at, read_history
+from .history import games_at, read_history, weight_id
 from .neural import DECAY_GAMES, FORMAT, MARGIN_SCALE, SCORE_SCALE, Network, NeuralPolicy, batch, observe
 from .offline import offline_examples, pending
 from .policy import Policy
@@ -170,19 +170,6 @@ def export(player, epoch, total):
     return {"version": 2, "epoch": epoch, "totalGames": total, "weights": player.weights}
 
 
-def archive(run, model):
-    folder = run / "history"
-    folder.mkdir(exist_ok=True)
-    path = folder / f"epoch-{model['epoch']:06d}.json"
-    if path.exists():
-        check(
-            json.loads(path.read_text(encoding="utf8"))["weights"] == model["weights"],
-            f"{path} 已存有不同的权重，请检查训练目录。",
-        )
-    else:
-        save(path, model)
-
-
 def write_history(run, rows):
     path = run / "metrics.jsonl"
     tmp = path.with_suffix(".jsonl.tmp")
@@ -278,11 +265,17 @@ def _train(args, progress, check_stop):
     learner = Learner(net, optimizer, requested)
     policy, best = NeuralPolicy(net), NeuralPolicy(champion)
     policy.margin_weight = best.margin_weight = getattr(args, "margin_weight", 0.0)
-    if args.resume:
-        # Capture both surviving generations before overwriting legacy best/latest exports.
-        archive(args.run, export(policy, epoch, total))
-        if best_epoch != epoch:
-            archive(args.run, export(best, best_epoch, best_total))
+    sources_path = args.run / "sources.json"
+    sources = json.loads(sources_path.read_text()) if sources_path.exists() else {}
+
+    def remember(model):
+        sources[weight_id(model).hex()] = model["weights"].get("priorRemaining", DECAY_GAMES) / DECAY_GAMES
+
+    remember(export(policy, epoch, total))
+    champion_export = export(best, best_epoch, best_total)
+    remember(champion_export)
+    best_path = args.run / "best.json"
+    save_best = not best_path.exists() or best_path.read_bytes() != json.dumps(champion_export).encode()
     lr = optimizer.param_groups[0]["lr"]
     print(
         f"parameters={sum(p.numel() for p in net.parameters())} seed={seed} resumedEpoch={epoch} lr={lr}",
@@ -360,8 +353,6 @@ def _train(args, progress, check_stop):
             notify("save", 0, 1)
             if total is not None:
                 total += games
-            if epoch == 1:
-                archive(args.run, export(best, 0, 0))
             opponent_epoch = best_epoch
             if stats["champion"]["winRate"] > args.promote:
                 champion.load_state_dict(net.state_dict())
@@ -413,9 +404,12 @@ def _train(args, progress, check_stop):
                 },
             )
             current = export(policy, epoch, total)
-            archive(args.run, current)
+            remember(current)
+            save(sources_path, sources)
             save(args.run / "latest.json", current)
-            save(args.run / "best.json", export(best, best_epoch, best_total))
+            if save_best or best_epoch == epoch:
+                save(best_path, current if best_epoch == epoch else champion_export)
+                save_best = False
             rows.append(report)
             write_history(args.run, rows)
             print(json.dumps(report), flush=True)

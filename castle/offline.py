@@ -100,6 +100,12 @@ def verify_source(package, run, initial):
             weights = json.loads(path.read_text(encoding="utf8"))["weights"]
             check(package["alpha"] == weights.get("priorRemaining", 10000) / 10000, "启发式系数不匹配。")
             return
+    sources = run / "sources.json"
+    if sources.is_file():
+        alpha = json.loads(sources.read_text()).get(package["model"])
+        if alpha is not None:
+            check(package["alpha"] == alpha, "启发式系数不匹配。")
+            return
     raise ValueError(f"第 {epoch} 代来源权重与本机训练记录不匹配，请使用主机分发的模型。")
 
 

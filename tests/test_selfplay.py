@@ -397,12 +397,18 @@ class NeuralTests(unittest.TestCase):
             self.assertEqual(resumed["totalGames"], 2)
             self.assertEqual(resumed["heuristicAlpha"], 0.9998)
             self.assertEqual(resumed["opponentEpoch"], 0)
-            first = args.run / "history" / "epoch-000001.json"
-            self.assertEqual(Policy.load(first).weights, latest.weights)
-            self.assertEqual(Policy.load(args.run / "history" / "epoch-000002.json").info["totalGames"], 2)
-            self.assertEqual(Workspace(model=first).handle("training")["rows"], [stats, resumed])
+            current = args.run / "latest.json"
+            self.assertEqual(Policy.load(current).info["totalGames"], 2)
+            self.assertEqual(Workspace(model=current).handle("training")["rows"], [stats, resumed])
             args.lr = None
             third = train(args)
             self.assertEqual(third["lr"], 0.0001)
             self.assertEqual(third["totalGames"], 3)
-            self.assertEqual(Policy.load(first).weights, latest.weights)
+            self.assertFalse((args.run / "history").exists())
+            self.assertEqual(Policy.load(current).info["totalGames"], 3)
+            from castle.offline import verify_source
+
+            source = {"model": latest.weight_id.hex(), "epoch": 1, "alpha": 0.9999}
+            verify_source(source, args.run, None)
+            with self.assertRaisesRegex(ValueError, "启发式系数"):
+                verify_source(source | {"alpha": 1}, args.run, None)

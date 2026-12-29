@@ -37,7 +37,7 @@ class OfflineTests(unittest.TestCase):
             "epoch": policy.info["epoch"],
             "model": policy.weight_id.hex(),
             "simulations": 3,
-            "alpha": 1,
+            "alpha": policy.weights.get("priorRemaining", 10000) / 10000,
         }
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
