@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>搜索次数对照实验 · 姬路城</title>
+<style>
+body{margin:0;background:#f6f3ec;color:#213e3d;font:16px/1.6 system-ui}
+main{max-width:920px;margin:auto;padding:5vw}
+a{color:#176b64}h1{margin-bottom:0}h2{font-size:19px}
+section,article{background:white;border:1px solid #dedbd1;border-radius:14px;padding:20px;margin:16px 0}
+.groups{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px}
+article{margin:0;border-top:4px solid #21736b}article+article{border-top-color:#b35439}
+progress{width:100%;accent-color:#21736b}article+article progress{accent-color:#b35439}
+button{padding:10px 18px;background:#175952;color:white;border:0;border-radius:7px;cursor:pointer}
+button:disabled{opacity:.45;cursor:default}section{overflow:auto}
+table{width:100%;white-space:nowrap;border-collapse:collapse}
+td,th{padding:10px;text-align:left;border-bottom:1px solid #eee}
+small,p{color:#536967}#error{color:#a33624}
+</style>
+<script defer src="/experiment.js"></script>
+</head>
+<body><main>
+<a href="/">← 姬路城</a>
+<h1>搜索次数对照实验</h1>
+<p>第 69 代 · 29,096 局起点 · 两组各训练 5 轮，每轮 500 局</p>
+<div class="groups">
+<article><strong>A 组 · 每步 32 次模拟</strong><h2 id="a">—</h2><progress id="pa" max="2500"></progress><small id="ta"></small></article>
+<article><strong>B 组 · 每步 64 次模拟</strong><h2 id="b">—</h2><progress id="pb" max="2500"></progress><small id="tb"></small></article>
+</div>
+<section>
+<h2 id="state" aria-live="polite">读取进度中…</h2>
+<button id="start" disabled>开始 / 继续</button>
+<button id="pause" disabled>本轮或本场结束后暂停</button>
+<div id="error" role="alert"></div>
+<p>关闭页面后继续运行。中断后从最近保存的整轮或整场恢复。两组共用种子 690042，学习率 0.0001，批大小 256，回放池 65,536，仅本机自博弈。</p>
+</section>
+<section><h2>交叉评测</h2>
+<p>每场 256 个开局交换座位，共 512 局。胜率和平均分差均以左方为准。0 次表示只用网络选招。</p>
+<table><thead><tr><th>对阵 · 模拟次数</th><th>胜率</th><th>配对 95% 区间</th><th>平均分差</th></tr></thead>
+<tbody id="results"></tbody></table>
+<p>评测使用各组第 5 轮的 latest.json。结果保存在 models/ab-69，主模型保持不变。</p>
+</section></main></body></html>

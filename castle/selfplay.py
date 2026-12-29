@@ -4,7 +4,6 @@ import argparse
 import copy
 import json
 import math
-import os
 import random
 from collections import deque
 from pathlib import Path
@@ -23,6 +22,7 @@ from .neural import DECAY_GAMES, FORMAT, MARGIN_SCALE, SCORE_SCALE, Network, Neu
 from .offline import offline_examples, pending
 from .policy import Policy
 from .presets import SMALL, TEN_K
+from .runlock import exclusive
 from .search import margin_weight
 from .state import check
 from .storage import DEFAULT_DIR
@@ -182,19 +182,7 @@ def write_history(run, rows):
 def train(args, progress=None, check_stop=None):
     args.run.mkdir(parents=True, exist_ok=True)
     # Also exclude a second server or a simultaneous command-line trainer.
-    with (args.run / ".training.lock").open("a+b") as lock:
-        try:
-            if os.name == "nt":
-                import msvcrt
-
-                lock.seek(0)
-                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError as exc:
-            raise ValueError("该目录已有训练任务运行。") from exc
+    with exclusive(args.run / ".training.lock"):
         return _train(args, progress, check_stop)
 
 

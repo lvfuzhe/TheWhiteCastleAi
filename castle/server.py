@@ -13,6 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from . import experiment
 from .bga import Login
 from .devices import DEVICES
 from .samples import import_archives
@@ -29,6 +30,7 @@ MEDIA = {
     ".jpg": "image/jpeg",
 }
 GET = {
+    "experiment",
     "samples",
     "samples/export",
     "training",
@@ -42,6 +44,8 @@ GET = {
     "bga/login",
 }
 POST = {
+    "experiment/start",
+    "experiment/pause",
     "training/import",
     "training/start",
     "training/pause",
@@ -203,7 +207,11 @@ class Handler(BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(size)) if size else {}
             if not isinstance(data, dict):
                 raise ValueError("请求应为 JSON 对象。")
-        if op == "samples/archives":
+        if op == "experiment":
+            self.respond(experiment.status())
+        elif op.startswith("experiment/"):
+            self.respond(experiment.control(op.split("/")[1]))
+        elif op == "samples/archives":
             self.respond({"changed": import_archives(ws.samples, ws.store.root, [])})
         elif op in ("search", "compare"):
             self.stream(ws.start(data, op == "compare"))
