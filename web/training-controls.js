@@ -8,6 +8,7 @@ const states = {
   stopped: '已停止', completed: '已完成', failed: '训练出错'
 };
 const stages = {
+  generate: ['生成数据包', '局'], import: ['复盘导入对局', '局'],
   play: ['自博弈', '局'], update: ['网络更新', '次'], baseline: ['对基线评测', '组'],
   champion: ['晋级评测', '组'], save: ['保存检查点', '次'], saved: ['已保存', '次']
 };
@@ -26,6 +27,12 @@ export function initTraining(refreshHistory) {
   const form = byId('training-form');
   const fields = byId('job-settings');
   const games = form.elements.games, target = form.elements.targetGames;
+  const { mode, source, workers, simulations } = form.elements;
+  const generating = () => mode.value === 'generate';
+  const importing = () => ['offline', 'mixed'].includes(mode.value);
+  const limit = () => job.offlineGames * (mode.value === 'mixed' ? 2 : 1);
+  const files = byId('job-files');
+  let imported = '';
   const start = byId('job-start'), pause = byId('job-pause');
   const finish = byId('job-finish'), stop = byId('job-stop');
   const progress = byId('job-progress');
@@ -39,13 +46,25 @@ export function initTraining(refreshHistory) {
   }
 
   function budget() {
+    if (!job) return;
+    byId('job-model').hidden = !generating();
+    byId('job-round-size').hidden = games.disabled = generating();
+    byId('job-import').hidden = !importing();
+    byId('job-total-label').textContent = generating() ? '生成总局数' : '本次追加总局数';
+    byId('job-import-info').textContent = imported + (job.active ? '' :
+      '待训练 ' + count(job.offlineGames) + ' 局 · 本次最多 ' + count(limit()) + ' 局');
+    if (generating()) {
+      byId('job-budget').textContent = '每 100 局保存一包，末包保留余数。输出目录 ' + job.exports;
+      return;
+    }
     const total = target.valueAsNumber, size = games.valueAsNumber;
     const rounds = Math.ceil(total / size);
     const text = total && size && games.validity.valid && target.validity.valid
       ? '共 ' + count(rounds) + ' 轮 · 末轮 ' + count(total % size || size) + ' 局 · 另评测 ' +
         count(rounds * 4 * job.settings.evalGames) + ' 局'
       : '请填写有效的追加总局数和每轮局数';
-    byId('job-budget').textContent = text + (usable == null ? '' : ' · 可用手动样本 ' + count(usable) + ' 个');
+    const offline = importing() ? ' · 导入 ' + count(Math.ceil(total / (mode.value === 'mixed' ? 2 : 1))) + ' 局' : '';
+    byId('job-budget').textContent = text + offline + (usable == null ? '' : ' · 可用手动样本 ' + count(usable) + ' 个');
   }
 
   function controls() {
@@ -56,7 +75,8 @@ export function initTraining(refreshHistory) {
     fields.disabled = !job || active || changing;
     start.hidden = Boolean(active);
     start.disabled = fields.disabled || Boolean(job?.unavailable);
-    start.textContent = job?.checkpoint ? '继续训练' : '开始训练';
+    start.textContent = generating() ? '生成数据包' : job?.checkpoint ? '继续训练' : '开始训练';
+    finish.textContent = generating() ? '本包保存后停止' : '本轮保存后停止';
     pause.hidden = finish.hidden = stop.hidden = !active;
     pause.disabled = finish.disabled = changing || stopping || ending || job?.state === 'pausing';
     stop.disabled = changing || stopping;
@@ -70,8 +90,15 @@ export function initTraining(refreshHistory) {
     const stopped = !next.active && ['stopped', 'failed'].includes(next.state) && (reset || job.active);
     const saved = job?.active && (!next.active || (next.progress?.round ?? 0) > (job.progress?.round ?? 1));
     job = next;
+    const names = { latest: '最新模型', best: '晋级模型', initial: '服务启动模型' };
+    const selected = source.value;
+    source.replaceChildren(...job.models.map(id => new Option(names[id], id)));
+    if (job.models.includes(selected)) source.value = selected;
     const p = job.progress;
     if (reset || stopped) {
+      mode.value = job.mode;
+      workers.value = job.settings.workers;
+      simulations.value = job.settings.simulations;
       games.value = job.settings.games;
       const savedRounds = stopped && p ? p.round - (p.stage === 'saved' ? 0 : 1) : 0;
       const remaining = job.settings.targetGames - savedRounds * job.settings.games;
@@ -85,7 +112,7 @@ export function initTraining(refreshHistory) {
     warning.textContent = [p?.deviceWarning, p?.inferenceWarning].filter(Boolean).join(' ');
     warning.hidden = !warning.textContent;
     byId('training-tab').dataset.active = String(job.active);
-    byId('job-state').textContent = states[job.state];
+    byId('job-state').textContent = job.mode === 'generate' && job.state === 'running' ? '生成中' : states[job.state];
     byId('job-state').dataset.state = job.state;
     byId('job-source').textContent = '目录 · ' + job.directory;
     if (p) {
@@ -117,6 +144,10 @@ export function initTraining(refreshHistory) {
     };
     byId('job-hint').textContent = hints[job.state] ??
       '每轮按新增决策数动态更新，评测后保存。达到追加局数后自动停止。';
+    if (job.mode === 'generate' && (job.active || job.state === 'completed')) {
+      byId('job-hint').textContent = '仅生成对局，已完成的包可复制到训练电脑。目录 ' + job.exports;
+    }
+    budget();
     showError(job.error || job.unavailable);
     controls();
     if (saved) {
@@ -171,10 +202,50 @@ export function initTraining(refreshHistory) {
   }
 
   form.addEventListener('input', budget);
+  mode.addEventListener('change', () => {
+    if (generating()) target.value = 100;
+    else if (importing()) target.value = Math.min(limit() || 1, 1000000);
+    else target.value = 10000;
+    games.value = 500;
+    budget();
+    controls();
+  });
+  byId('job-upload').addEventListener('click', () => files.click());
+  files.addEventListener('change', async () => {
+    if (!files.files.length || changing || job.active) return;
+    changing = true;
+    version++;
+    controls();
+    showError('');
+    let added = 0;
+    try {
+      for (const file of files.files) {
+        imported = '校验 ' + file.name + '… ';
+        budget();
+        const response = await fetch('/api/training/import', { method: 'POST', body: file });
+        const data = await response.json();
+        if (!response.ok) throw new Error(file.name + ' · ' + data.error);
+        added += data.added;
+        job.offlineGames = data.available;
+      }
+    } catch (e) {
+      showError(e.message);
+    } finally {
+      imported = '本批新增 ' + count(added) + ' 局 · ';
+      target.value = Math.min(limit() || 1, 1000000);
+      files.value = '';
+      changing = false;
+      budget();
+      controls();
+    }
+  });
   form.addEventListener('submit', event => {
     event.preventDefault();
     if (!job || job.active || start.disabled) return;
-    send('start', { resume: job.checkpoint, settings: { games: games.valueAsNumber, targetGames: target.valueAsNumber } });
+    send('start', { mode: mode.value, model: source.value, resume: job.checkpoint, settings: {
+      games: generating() ? 100 : games.valueAsNumber, targetGames: target.valueAsNumber,
+      workers: workers.valueAsNumber, simulations: simulations.valueAsNumber
+    } });
   });
   pause.addEventListener('click', () => send(job.state === 'paused' ? 'resume' : 'pause'));
   finish.addEventListener('click', () => send('finish'));

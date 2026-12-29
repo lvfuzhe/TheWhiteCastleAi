@@ -20,6 +20,7 @@ from .dataset import Dataset, action_key, restore_state
 from .devices import DEVICES, fallback, resolve
 from .history import games_at, read_history
 from .neural import DECAY_GAMES, FORMAT, MARGIN_SCALE, SCORE_SCALE, Network, NeuralPolicy, batch, observe
+from .offline import offline_examples, pending
 from .policy import Policy
 from .presets import SMALL, TEN_K
 from .search import margin_weight
@@ -229,6 +230,7 @@ def _train(args, progress, check_stop):
     replay = deque(maxlen=args.capacity)
     epoch = best_epoch = total = best_total = 0
     rows = []
+    used = set()
     library = Dataset(getattr(args, "samples", DEFAULT_DIR / "samples.sqlite3"))
     share = getattr(args, "sample_share", 0)
     seed = args.seed
@@ -246,6 +248,7 @@ def _train(args, progress, check_stop):
             for group in optimizer.param_groups:
                 group["lr"] = args.lr
         replay.extend(unpack(state["replay"]))
+        used.update(state.get("importedSeeds", []))
         rows = read_history(args.run)
         check(not rows or rows[-1]["epoch"] <= epoch, "训练日志比检查点更新，请检查训练目录。")
         if state.get("report") and (not rows or rows[-1]["epoch"] != epoch):
@@ -255,6 +258,19 @@ def _train(args, progress, check_stop):
         best_total = state.get("bestGames", games_at(rows, best_epoch))
         del state
 
+    folder = getattr(args, "import_dir", None)
+    initial = getattr(args, "initial_model", None)
+    if folder:
+        entries = list(pending(folder, used, args.run, initial))
+        check(entries, "没有可训练的新对局，请导入其他自博弈包。")
+        multiplier = 2 if args.mix_local else 1
+        limit = len(entries) * multiplier
+        if args.target_games:
+            check(args.target_games <= limit, f"离线数据不足，本次最多可训练 {limit} 局。")
+        else:
+            args.target_games = limit
+            args.epochs = math.ceil(limit / args.games)
+        stream = offline_examples(entries, args.run, initial)
     requested = getattr(args, "device", "auto")
     inference = getattr(args, "inference_device", None) or "auto"
     if requested == "cpu" and inference == "auto":
@@ -301,11 +317,27 @@ def _train(args, progress, check_stop):
             rng = random.Random(f"train:{seed}:{epoch}")
             games = min(args.games, remaining)
             remaining -= games
-            seeds = [rng.randrange(1, 2**30) for _ in range(games)]
             decisions = 0
-            for game in arena.run("play", seeds, args.simulations, notify if progress else None):
+            imported = []
+            if folder:
+                # Allocate alternate games globally, even across odd-sized rounds.
+                offset = (epoch - start_epoch) * args.games
+                count = (offset + games + multiplier - 1) // multiplier - (
+                    offset + multiplier - 1
+                ) // multiplier
+                for _ in range(count):
+                    seed_id, game = next(stream)
+                    imported.append(seed_id)
+                    decisions += len(game)
+                    replay.extend(game)
+                    notify("import", len(imported), count)
+            seeds = [rng.randrange(1, 2**30) for _ in range(games - len(imported))]
+            for game in arena.run("play", seeds, args.simulations, notify if progress and seeds else None):
                 decisions += len(game)
                 replay.extend(game)
+            if folder:
+                check(decisions <= args.capacity, "本轮决策数超过回放池容量，请减少每轮局数或增大容量。")
+                used.update(imported)
             net.train()
             pool = list(replay)
             ratio = 1.5 if getattr(args, "preset", None) == "10k" else 1.0
@@ -338,6 +370,8 @@ def _train(args, progress, check_stop):
             report = dict(
                 epoch=epoch,
                 games=games,
+                importedGames=len(imported),
+                importedIds=[str(n) for n in imported],
                 totalGames=total,
                 opponentEpoch=opponent_epoch,
                 heuristicAlpha=net.prior_remaining.item() / DECAY_GAMES,
@@ -375,6 +409,7 @@ def _train(args, progress, check_stop):
                     "champion": champion.state_dict(),
                     "best": best_epoch,
                     "replay": pack(replay),
+                    "importedSeeds": sorted(used),
                 },
             )
             current = export(policy, epoch, total)
@@ -402,6 +437,8 @@ def parse_args(argv=None):
         "--preset", choices=["10k"], help="larger training batches for the 10,000-game experiment"
     )
     parser.add_argument("--run", type=Path, default=Path("models/puct-local"))
+    parser.add_argument("--import-dir", type=Path, help="consume new offline games from *.gz packages")
+    parser.add_argument("--mix-local", action="store_true", help="alternate offline and local games")
     parser.add_argument(
         "--device", choices=DEVICES, default="auto", help="network updates or standalone evaluation"
     )
@@ -444,6 +481,10 @@ def parse_args(argv=None):
     parser.add_argument("--updates", type=int, help="gradient steps per round, 0 for automatic")
     parser.add_argument("--lr", type=float, help="override learning rate (default: saved rate or 0.0003)")
     args = parser.parse_args(argv)
+    if args.mix_local and not args.import_dir:
+        parser.error("--mix-local 需要 --import-dir。")
+    if args.import_dir and (args.evaluate or args.epochs != 1 or not (args.resume or args.initial_model)):
+        parser.error("离线训练须指定 --resume 或 --initial-model，用 --target-games 限制局数。")
     if args.preset and args.evaluate:
         parser.error("--preset 只用于训练。")
     defaults = TEN_K if args.preset else SMALL

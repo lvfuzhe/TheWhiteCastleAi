@@ -11,6 +11,7 @@ from uuid import uuid4
 
 from .devices import DEVICES, available
 from .history import model_version, read_history
+from .offline import generate, import_package, pending
 from .presets import TEN_K
 from .state import check
 
@@ -77,7 +78,10 @@ def worker(argv, connection, command):
 
         torch.set_num_threads(1)
         check_stop(command)
-        train(parse_args(argv), progress, partial(check_stop, command))
+        if isinstance(argv, dict):
+            generate(**argv, progress=progress, check_stop=partial(check_stop, command))
+        else:
+            train(parse_args(argv), progress, partial(check_stop, command))
         connection.send(("completed", None))
     except Stopped:
         connection.send(("stopped", None))
@@ -93,6 +97,9 @@ class Training:
         self.run = run
         self.initial = initial
         self.samples = samples
+        self.imports = samples.parent / "imports" / run.name
+        self.exports = samples.parent / "exports"
+        self.mode = "local"
         self.lock = threading.RLock()
         self.state = "idle"
         self.job_id = None
@@ -105,6 +112,28 @@ class Training:
     @staticmethod
     def defaults():
         return {key: spec[1] for key, spec in PARAMETERS.items()}
+
+    def sources(self):
+        paths = {
+            "latest": self.run / "latest.json",
+            "best": self.run / "best.json",
+            "initial": self.initial,
+        }
+        return {key: path for key, path in paths.items() if path.is_file()}
+
+    def available_games(self, rows):
+        used = {int(n) for row in rows for n in row.get("importedIds", [])}
+        return sum(1 for _ in pending(self.imports, used))
+
+    def upload(self, path):
+        with self.lock:
+            check(not self.closing and self.monitor is None, "任务运行时请勿导入。")
+            rows = read_history(self.run)
+            before = self.available_games(rows)
+            initial = None if (self.run / "checkpoint.pt").is_file() else self.initial
+            epoch = import_package(path, self.imports, self.run, initial)
+            after = self.available_games(rows)
+            return {"added": after - before, "available": after, "epoch": epoch}
 
     def status(self):
         with self.lock:
@@ -121,6 +150,10 @@ class Training:
             rows = read_history(self.run) if checkpoint and self.monitor is None else []
             last = rows[-1] if rows else {}
             return {
+                "mode": self.mode,
+                "offlineGames": self.available_games(rows) if self.monitor is None else None,
+                "models": list(self.sources()),
+                "exports": str(self.exports),
                 "devices": available(),
                 "id": self.job_id,
                 "state": self.state,
@@ -156,6 +189,27 @@ class Training:
             for key, value in settings.items():
                 if key != "epochs" and value is not None:
                     argv.extend([PARAMETERS[key][0], str(value / 100 if key == "samplePercent" else value)])
+            mode = data.get("mode", "local")
+            check(mode in ("generate", "local", "offline", "mixed"), "未知训练模式。")
+            if mode == "generate":
+                model = self.sources().get(data.get("model", "initial"))
+                check(model is not None, "请选择可用模型。")
+                settings["games"] = 100
+                settings["epochs"] = (settings["targetGames"] + 99) // 100
+                argv = {
+                    "model": model,
+                    "output": self.exports,
+                    "games": settings["targetGames"],
+                    "workers": settings["workers"],
+                    "simulations": settings["simulations"],
+                }
+            elif mode != "local":
+                limit = current["offlineGames"] * (2 if mode == "mixed" else 1)
+                check(settings["targetGames"] <= limit, f"导入数据不足，本次最多训练 {limit} 局。")
+                argv.extend(["--import-dir", str(self.imports)])
+                if mode == "mixed":
+                    argv.append("--mix-local")
+            self.mode = mode
             ctx = multiprocessing.get_context("spawn")
             receiver, sender = ctx.Pipe(duplex=False)
             self.command = ctx.Value("i", RUN)

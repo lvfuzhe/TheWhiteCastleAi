@@ -22,7 +22,7 @@ from .state import FINISHED, check, new_game, outcome
 from .tree import decision_moves
 
 
-def duel(seed, policies, simulations, trace=None, monitor=None, check_stop=None):
+def duel(seed, policies, simulations, trace=None, monitor=None, check_stop=None, record=None):
     s = new_game(seed)
     # Neither spending more search nor drawing a card should change the actual dice.
     rolls = random.Random(f"rolls:{seed}")
@@ -52,8 +52,12 @@ def duel(seed, policies, simulations, trace=None, monitor=None, check_stop=None)
             tree = Search(s, ("win-rate", "win-rate"), policy)
             observation, pi = tree.visit_policy(simulations, search, noise=trace is not None)
             if trace is not None:
-                trace.append((s.active, observation, np.asarray(pi, dtype=np.float32)))
-                move = play.choices(list(tree.root.edges.values()), pi)[0].move
+                index = play.choices(range(len(pi)), pi)[0]
+                move = list(tree.root.edges.values())[index].move
+                if record is None:
+                    trace.append((s.active, observation, np.asarray(pi, dtype=np.float32)))
+                else:
+                    record.append([move.id, [round(p * simulations) for p in pi]])
             else:
                 if monitor is not None and s.active == monitor[0]:
                     # Measure the raw network before search, not the improved visit policy.
@@ -68,6 +72,10 @@ def self_play(policy, seed, simulations, check_stop=None):
     check(simulations > 0 and hasattr(policy, "predict"), "需要策略价值网络和正数搜索次数。")
     trace = []
     a, b, win = duel(seed, (policy, policy), simulations, trace, check_stop=check_stop)
+    return labelled(trace, a, b, win)
+
+
+def labelled(trace, a, b, win):
     target = (a + b) / (2 * SCORE_SCALE) - 0.5
     margin = (a - b) / MARGIN_SCALE
     labels = np.array([[win, margin, target], [1 - win, -margin, target]], dtype=np.float32)
@@ -132,6 +140,10 @@ def _initialize(players, check_stop, endpoints):
 def _run(job, players, check_stop):
     mode, seed, simulations = job
     policy, champion = players
+    if mode == "generate":
+        steps = []
+        result = duel(seed, (policy, policy), simulations, [], check_stop=check_stop, record=steps)
+        return {"seed": seed, "steps": steps, "result": list(result)}
     if mode == "play":
         return self_play(policy, seed, simulations, check_stop)
     return pair(policy, BASELINE if mode == "baseline" else champion, seed, simulations, check_stop)

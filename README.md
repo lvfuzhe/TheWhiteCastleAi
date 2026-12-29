@@ -184,6 +184,34 @@ python -m castle.selfplay --evaluate models/puct/best.json --margin-weight 0.005
 python -m castle.selfplay --run models/puct-demo --resume --preset 10k --target-games 10000
 ```
 
+## 多台电脑离线自博弈
+
+指定一台主机训练和评测，其他电脑只生成对局。所有电脑使用同一版本的代码和训练依赖。无需联网，手动搬运模型 JSON 和压缩对局包即可。只接收可信电脑的文件，复盘可以核对动作与结果，无法证明对方实际执行了所声明的搜索。
+
+### 网页操作
+
+1. 主机把训练目录的 `latest.json` 复制给各台采集电脑。尚未训练时分发主机准备初始化的模型。采集电脑启动网页服务时用 `--model` 指向收到的文件。
+2. 在「模型训练」选择「生成自博弈数据包」，选择「服务启动模型」，设置总局数、进程数和每步搜索次数。每 100 局保存一包，末包保留余数。默认输出到 `UserSettings/exports`，可以复制已生成的 `.json.gz` 文件。终止任务会放弃当前未保存的包。
+3. 主机选择「仅用导入对局训练」或「导入与本机各半」，点击「批量导入自博弈包」。每包单独校验和保存，失败时之前成功的包仍保留。默认存放在 `UserSettings/imports/训练目录名`。按对局种子去重，已用于训练的对局随检查点记录，重复导入不增加局数。
+4. 确认追加总局数和每轮总局数后开始训练。混合模式每两局包含一局导入和一局本机自博弈，奇数时多一局导入。进程数和搜索次数只影响本机计算。两种模式均保留原有回放池、手动搜索样本混入和晋级评测。新增的导入局与本机局共同推进启发式衰减。
+5. 训练后定期重新分发最新模型。程序按权重标识和启发式系数匹配初始、最新、晋级或对应代的历史模型。已识别的历史包不会自动降权，建议按批次交换，避免长期使用旧模型。
+
+### PowerShell 示例
+
+采集电脑在项目根目录运行以下命令，假设主机分发的模型已复制到 `UserSettings/latest.json`。
+
+```powershell
+.\.env312\Scripts\python.exe -m castle.offline --model UserSettings/latest.json --games 1000 --workers 4 --simulations 32 --output UserSettings/exports
+```
+
+把各台电脑的包复制到主机专用目录 `UserSettings/imports/puct-demo`。以下示例要求主机已有 `models/puct-demo/checkpoint.pt`。首次训练时请改用空训练目录，并将 `--resume` 换为 `--initial-model 模型路径`。
+
+```powershell
+.\.env312\Scripts\python.exe -m castle.selfplay --run models/puct-demo --resume --preset 10k --import-dir UserSettings/imports/puct-demo
+```
+
+默认用完目录内未训练的对局。追加 `--mix-local` 开启混合模式，追加 `--target-games 500` 限制本次总局数。用 `--games` 控制每轮局数，默认 10k 预设每轮 500 局。若一轮新增决策超过回放池容量，该轮停止且不提交进度，请调小每轮局数后重试。数据包保留在原目录，无需搬运或合并多份检查点。
+
 ## 固定盘面采集与多台电脑手动合并
 
 建议指定一台电脑负责续训和模型晋级，其他电脑并行搜索不同局面，按下文步骤把搜索样本交给训练电脑。样本包不包含自博弈回放池。多台电脑独立运行 `castle.selfplay` 后，现有工具无法合并各自的检查点、优化器状态或自博弈进度。不要用同步盘同时写入同一个训练目录。

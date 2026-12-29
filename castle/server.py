@@ -42,6 +42,7 @@ GET = {
     "bga/login",
 }
 POST = {
+    "training/import",
     "training/start",
     "training/pause",
     "training/resume",
@@ -176,7 +177,7 @@ class Handler(BaseHTTPRequestHandler):
                     self.headers_for(200, "application/gzip", path.stat().st_size)
                     shutil.copyfileobj(stream, self.wfile)
             return
-        if op == "samples/merge":
+        if op in ("samples/merge", "training/import"):
             size = int(self.headers.get("Content-Length", 0))
             if not 0 < size <= 64 * 1024 * 1024:
                 self.respond({"error": "请选择不超过 64 MB 的样本包，更大文件可用命令行合并。"}, 413)
@@ -184,6 +185,9 @@ class Handler(BaseHTTPRequestHandler):
             with tempfile.TemporaryDirectory() as folder:
                 package = Path(folder) / "import.gz"
                 package.write_bytes(self.rfile.read(size))
+                if op == "training/import":
+                    self.respond(ws.training.upload(package))
+                    return
                 try:
                     changed = ws.samples.merge([package])
                 except ValueError as exc:

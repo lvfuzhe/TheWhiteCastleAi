@@ -76,6 +76,37 @@ class TrainingWebTests(unittest.TestCase):
             Workspace(self.root, BUNDLED, training_dir=BUNDLED.parent)
 
     @unittest.skipUnless(TRAINING, "需要 PyTorch")
+    def test_offline_exchange_and_mixed_resume(self):
+        settings = {
+            "games": 1,
+            "targetGames": 2,
+            "workers": 1,
+            "simulations": 1,
+            "evalGames": 1,
+            "updates": 1,
+            "batchSize": 16,
+        }
+        self.api("training/start", {"resume": False, "settings": settings, "mode": "generate"})
+        self.wait("completed")
+        self.assertFalse(self.run.exists())
+        path = next((self.root / "data" / "exports").glob("*.gz"))
+        url = f"http://127.0.0.1:{self.server.server_port}/api/training/import"
+        for expected in (2, 0):
+            with urlopen(Request(url, path.read_bytes()), timeout=15) as response:
+                self.assertEqual(json.load(response)["added"], expected)
+        settings["targetGames"] = 1
+        self.api("training/start", {"resume": False, "settings": settings, "mode": "offline"})
+        self.assertEqual(self.wait("completed")["offlineGames"], 1)
+        settings.update(targetGames=2, games=2)
+        self.api("training/start", {"resume": True, "settings": settings, "mode": "mixed"})
+        job = self.wait("completed")
+        self.assertEqual((job["totalGames"], job["offlineGames"]), (3, 0))
+        rows = self.api("training")["rows"]
+        self.assertEqual([row["importedGames"] for row in rows], [1, 1])
+        self.assertEqual(rows[-1]["heuristicAlpha"], 0.9997)
+        self.rejected("training/start", {"resume": True, "settings": settings, "mode": "offline"})
+
+    @unittest.skipUnless(TRAINING, "需要 PyTorch")
     def test_partial_round_and_dynamic_updates(self):
         settings = {
             "games": 2,
