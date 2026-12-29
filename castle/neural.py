@@ -14,6 +14,8 @@ from .state import check
 from .tree import Value
 
 FORMAT = "castle-pv-1"
+DECAY_FORMAT = "castle-pv-2"
+DECAY_GAMES = 10_000
 WIDTH = 256
 MARGIN_SCALE = 30
 SCORE_SCALE = 100
@@ -53,6 +55,8 @@ class Residual(nn.Module):
 class Network(nn.Module):
     def __init__(self):
         super().__init__()
+        # Shared with CPU actors and copied with the champion and accelerator weights.
+        self.register_buffer("prior_remaining", torch.tensor(DECAY_GAMES))
         self.queue = nn.GRU(TASK_SIZE, 64, batch_first=True)
         self.trunk = nn.Sequential(
             nn.Linear(BOARD_SIZE + 64, WIDTH), *(Residual() for _ in range(6)), nn.LayerNorm(WIDTH)
@@ -70,7 +74,8 @@ class Network(nn.Module):
         pending = sequence[torch.arange(len(boards), device=boards.device), lengths - 1]
         state = self.trunk(torch.cat((boards, pending), dim=1))
         hidden = self.action(moves) + self.context(state).unsqueeze(1)
-        logits = moves[:, :, -1] + self.policy(hidden).squeeze(-1)
+        alpha = self.prior_remaining / DECAY_GAMES
+        logits = alpha * moves[:, :, -1] + self.policy(hidden).squeeze(-1)
         return logits.masked_fill(~mask, -torch.inf), self.value(state)
 
 
@@ -109,13 +114,21 @@ class NeuralPolicy:
         # The web archive never needs pickle or a reference to a mutable training file.
         vector = torch.nn.utils.parameters_to_vector(self._cpu_net.parameters()).detach().cpu()
         raw = vector.numpy().astype("<f4", copy=False).tobytes()
-        return {"format": FORMAT, "data": base64.b64encode(raw).decode("ascii")}
+        data = base64.b64encode(raw).decode("ascii")
+        remaining = self._cpu_net.prior_remaining.item()
+        if remaining == DECAY_GAMES:
+            return {"format": FORMAT, "data": data}
+        return {"format": DECAY_FORMAT, "data": data, "priorRemaining": remaining}
 
     @classmethod
     def from_weights(cls, weights):
-        check(weights.get("format") == FORMAT, "策略价值模型版本不兼容。")
+        check(weights.get("format") in (FORMAT, DECAY_FORMAT), "策略价值模型版本不兼容。")
         check(isinstance(weights.get("data"), str), "策略价值模型缺少权重。")
         net = Network()
+        if weights["format"] == DECAY_FORMAT:
+            remaining = weights.get("priorRemaining")
+            check(type(remaining) is int and 0 <= remaining <= DECAY_GAMES, "启发式衰减进度无效。")
+            net.prior_remaining.fill_(remaining)
         raw = base64.b64decode(weights["data"], validate=True)
         values = np.frombuffer(raw, dtype="<f4")
         check(

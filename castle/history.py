@@ -56,7 +56,11 @@ def model_info(path, data):
 
 def weight_id(data):
     """Ignore re-exports of the same promoted weights after an unsuccessful challenge."""
-    return hashlib.sha256(data["weights"]["data"].encode("ascii")).digest()
+    weights = data["weights"]
+    digest = hashlib.sha256(weights["data"].encode("ascii"))
+    if "priorRemaining" in weights:
+        digest.update(f":{weights['priorRemaining']}".encode("ascii"))
+    return digest.digest()
 
 
 @lru_cache(maxsize=8)

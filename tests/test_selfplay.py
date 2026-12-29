@@ -108,6 +108,19 @@ class NeuralTests(unittest.TestCase):
         torch.manual_seed(31)
         self.policy = NeuralPolicy(Network())
 
+    def test_prior_decay_and_export(self):
+        s = new_game(31)
+        inputs = batch([observe(s, decision_moves(s))])
+        net = self.policy.net
+        original, values = net(*inputs)
+        self.assertTrue(original.abs().max() > 0)
+        for remaining in (5000, 0):
+            net.prior_remaining.fill_(remaining)
+            restored = NeuralPolicy.from_weights(self.policy.weights)
+            logits, prediction = restored.net(*inputs)
+            torch.testing.assert_close(logits, original * (remaining / 10000))
+            torch.testing.assert_close(prediction, values)
+
     def test_diagnostics_by_decision(self):
         left = diagnostics([([0.5, 0.5], 0.8), ([0, 1], 0.4)], 1)
         right = diagnostics([([0.25] * 4, 0.5)], 0)
@@ -333,6 +346,8 @@ class NeuralTests(unittest.TestCase):
             self.assertFalse(torch.equal(latest.net.policy[-1].weight, best.net.policy[-1].weight))
             self.assertFalse(torch.equal(latest.net.value[-1].weight, best.net.value[-1].weight))
             self.assertEqual(stats["totalGames"], 1)
+            self.assertEqual(stats["heuristicAlpha"], 0.9999)
+            self.assertEqual(latest.weights["priorRemaining"], 9999)
             self.assertEqual(stats["lr"], 0.001)
             self.assertGreater(stats["baseline"]["predictions"], 0)
             self.assertTrue(0 <= stats["baseline"]["normalizedEntropy"] <= 1.000001)
@@ -349,6 +364,7 @@ class NeuralTests(unittest.TestCase):
             self.assertEqual(state["optimizer"]["param_groups"][0]["lr"], 0.0001)
             self.assertEqual(resumed["lr"], 0.0001)
             self.assertEqual(resumed["totalGames"], 2)
+            self.assertEqual(resumed["heuristicAlpha"], 0.9998)
             self.assertEqual(resumed["opponentEpoch"], 0)
             first = args.run / "history" / "epoch-000001.json"
             self.assertEqual(Policy.load(first).weights, latest.weights)

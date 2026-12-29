@@ -19,7 +19,7 @@ from .arena import Arena, summarize
 from .dataset import Dataset, action_key, restore_state
 from .devices import DEVICES, fallback, resolve
 from .history import games_at, read_history
-from .neural import FORMAT, MARGIN_SCALE, SCORE_SCALE, Network, NeuralPolicy, batch, observe
+from .neural import DECAY_GAMES, FORMAT, MARGIN_SCALE, SCORE_SCALE, Network, NeuralPolicy, batch, observe
 from .policy import Policy
 from .presets import SMALL, TEN_K
 from .search import margin_weight
@@ -237,8 +237,10 @@ def _train(args, progress, check_stop):
         state = torch.load(checkpoint, map_location="cpu", weights_only=True)
         check(state["format"] == FORMAT, "训练存档版本不兼容。")
         seed, epoch, best_epoch = state["seed"], state["epoch"], state["best"]
-        net.load_state_dict(state["net"])
-        champion.load_state_dict(state["champion"])
+        for model, key in ((net, "net"), (champion, "champion")):
+            # Pre-decay checkpoints always used the full heuristic.
+            state[key].setdefault("prior_remaining", torch.tensor(DECAY_GAMES))
+            model.load_state_dict(state[key])
         optimizer.load_state_dict(state["optimizer"])
         if args.lr is not None:
             for group in optimizer.param_groups:
@@ -316,6 +318,7 @@ def _train(args, progress, check_stop):
                 if quota
                 else []
             )
+            net.prior_remaining.sub_(games).clamp_(min=0)
             losses = fit_round(learner, pool, extra, size, updates, rng, notify)
             arena.sync()
             start = 2**30 + rng.randrange(2**30 - args.eval_games)
@@ -337,6 +340,7 @@ def _train(args, progress, check_stop):
                 games=games,
                 totalGames=total,
                 opponentEpoch=opponent_epoch,
+                heuristicAlpha=net.prior_remaining.item() / DECAY_GAMES,
                 lr=lr,
                 batchSize=args.batch_size,
                 capacity=args.capacity,
