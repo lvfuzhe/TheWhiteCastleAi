@@ -8,14 +8,14 @@ DEVICES = ("auto", "cuda", "mps", "cpu")
 def available():
     try:
         import torch
-    except (ImportError, OSError):
+    except ImportError, OSError:
         return []
     devices = []
     for name, backend in (("cuda", torch.cuda), ("mps", torch.backends.mps)):
         try:
             if backend.is_available():
                 devices.append(name)
-        except (RuntimeError, OSError):
+        except RuntimeError, OSError:
             continue
     return [*devices, "cpu"]
 

@@ -176,7 +176,7 @@ class Login:
         if os.name == "nt" and self.path.exists():
             try:
                 self.user, self.password, self.remember = json.loads(dpapi(self.path.read_bytes(), False))
-            except (OSError, ValueError, TypeError):
+            except OSError, ValueError, TypeError:
                 self.storage_error = True
 
     def save(self):
@@ -240,7 +240,7 @@ class Login:
                 return table, seed, client.read(table, seed)
             except error.HTTPError as exc:
                 raise ValueError(f"BGA 请求失败（HTTP {exc.code}）。") from None
-            except (error.URLError, OSError):
+            except error.URLError, OSError:
                 raise ValueError("无法连接 BGA，请检查网络、系统代理和证书设置。") from None
-            except (KeyError, TypeError, IndexError, json.JSONDecodeError):
+            except KeyError, TypeError, IndexError, json.JSONDecodeError:
                 raise ValueError("BGA 盘面数据不完整，请重试。") from None

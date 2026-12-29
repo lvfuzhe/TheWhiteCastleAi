@@ -274,7 +274,7 @@ class Store:
                 info = data["info"]
                 if self.location(search, info["id"]) == (f.parent if search else f):
                     infos.append(info)
-            except (ValueError, OSError, KeyError, TypeError):
+            except ValueError, OSError, KeyError, TypeError:
                 continue
         return sorted(infos, key=lambda x: x["savedAt"], reverse=True)
 

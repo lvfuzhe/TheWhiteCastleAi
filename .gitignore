@@ -1,5 +1,5 @@
 .venv/
-.env312/
+.env[0-9]*/
 .local/
 __pycache__/
 *.py[cod]

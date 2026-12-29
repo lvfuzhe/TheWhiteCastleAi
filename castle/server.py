@@ -139,7 +139,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.write_frame(first)
                 for frame in frames:
                     self.write_frame(frame)
-        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+        except BrokenPipeError, ConnectionResetError, ConnectionAbortedError:
             return
         except Exception:  # noqa: BLE001 - a failed stream must release the job and send a final frame
             traceback.print_exc()
@@ -225,7 +225,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         try:
             self.dispatch(self.command == "POST")
-        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+        except BrokenPipeError, ConnectionResetError, ConnectionAbortedError:
             return
         except (
             KeyError,

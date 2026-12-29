@@ -242,7 +242,7 @@ class Training:
                     else:
                         result, error = event, value
                         break
-        except (EOFError, OSError):
+        except EOFError, OSError:
             pass
         finally:
             connection.close()

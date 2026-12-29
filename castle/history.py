@@ -48,7 +48,7 @@ def model_info(path, data):
     if total is None and epoch is not None:
         try:
             total = games_at(read_history(run_directory(path)), epoch)
-        except (KeyError, TypeError, ValueError, OSError):
+        except KeyError, TypeError, ValueError, OSError:
             # A missing or damaged sidecar should never prevent loading valid weights.
             total = None
     return {"kind": "neural", "epoch": epoch, "totalGames": total}
@@ -75,7 +75,7 @@ def model_version(path):
     try:
         stat = path.stat()
         return _version(path, stat.st_mtime_ns, stat.st_size, stat.st_ino)
-    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+    except OSError, ValueError, TypeError, KeyError, AttributeError:
         return None, None
 
 

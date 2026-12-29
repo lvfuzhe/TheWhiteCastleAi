@@ -33,7 +33,9 @@ class TrainingWebTests(unittest.TestCase):
     def api(self, action, data=None):
         url = f"http://127.0.0.1:{self.server.server_port}/api/{action}"
         body = json.dumps(data).encode() if data is not None else None
-        with urlopen(Request(url, body, {"Content-Type": "application/json"}), timeout=10) as response:
+        # The first training request may also load PyTorch for device discovery.
+        timeout = 180 if action in ("training/start", "training/status") else 10
+        with urlopen(Request(url, body, {"Content-Type": "application/json"}), timeout=timeout) as response:
             return json.load(response)
 
     def rejected(self, action, data):
@@ -43,12 +45,16 @@ class TrainingWebTests(unittest.TestCase):
         error.exception.close()
 
     def wait(self, state):
-        deadline = time.monotonic() + 60
+        # Windows spawn imports PyTorch in a fresh interpreter before the first progress event.
+        started = time.monotonic()
+        deadline = started + 60
         while time.monotonic() < deadline:
             job = self.api("training/status")
             self.assertNotEqual(job["state"], "failed", job["error"])
             if job["state"] == state:
                 return job
+            if job["active"] and job["progress"] is None:
+                deadline = started + 180
             time.sleep(0.1)
         self.fail(f"waiting for {state}, last status {job}")
 

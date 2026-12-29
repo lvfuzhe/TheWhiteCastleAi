@@ -8,7 +8,7 @@
 
 ### 1. 安装工具并克隆仓库
 
-安装 Git 和 64 位 Python 3.12，准备一个浏览器。仅用 CPU 就能搜索和训练，无需安装 CUDA、Node.js 或 Unity。神经网络也支持 PyTorch 检测到的 CUDA 或 MPS 设备。已克隆的用户可进入包含 `requirements-train.txt` 的项目根目录，从第 2 步开始。
+安装 Git 和 64 位 Python 3.15，准备一个浏览器。仅用 CPU 就能搜索和训练，无需安装 CUDA、Node.js 或 Unity。神经网络也支持 PyTorch 检测到的 CUDA 或 MPS 设备。已克隆的用户可进入包含 `requirements-train.txt` 的项目根目录，从第 2 步开始。
 
 ```sh
 git clone https://github.com/lvfuzhe/TheWhiteCastleAi.git
@@ -22,24 +22,24 @@ cd TheWhiteCastleAi
 **Windows PowerShell**
 
 ```powershell
-py -3.12 --version
-py -3.12 -m venv .env312
-.\.env312\Scripts\python.exe -m pip install -r requirements-train.txt
-.\.env312\Scripts\python.exe -c "import torch, numpy; print(torch.__version__, numpy.__version__)"
-.\.env312\Scripts\python.exe -m castle
+py -3.15 --version
+py -3.15 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements-train.txt
+.\.venv\Scripts\python.exe -c "import torch, numpy; print(torch.__version__, numpy.__version__)"
+.\.venv\Scripts\python.exe -m castle
 ```
 
 **macOS / Linux**
 
 ```sh
-python3.12 --version
-python3.12 -m venv .env312
-.env312/bin/python -m pip install -r requirements-train.txt
-.env312/bin/python -c "import torch, numpy; print(torch.__version__, numpy.__version__)"
-.env312/bin/python -m castle
+python3.15 --version
+python3.15 -m venv .venv
+.venv/bin/python -m pip install -r requirements-train.txt
+.venv/bin/python -c "import torch, numpy; print(torch.__version__, numpy.__version__)"
+.venv/bin/python -m castle
 ```
 
-若系统使用 `python` 或 `python3`，先用 `--version` 确认版本为 3.12，再用它替换前两条命令中的 `py -3.12` 或 `python3.12`。
+若系统使用 `python` 或 `python3`，先用 `--version` 确认版本为 3.15，再用它替换前两条命令中的 `py -3.15` 或 `python3.15`。
 
 ### 3. 验证搜索
 
@@ -112,7 +112,7 @@ python3.12 -m venv .env312
 
 ## 命令行训练与评测（可选）
 
-下文中的 `python` 表示第 2 步创建的虚拟环境解释器。Windows PowerShell 可将其替换为 `.\.env312\Scripts\python.exe`，macOS / Linux 可替换为 `.env312/bin/python`。
+下文中的 `python` 表示第 2 步创建的虚拟环境解释器。Windows PowerShell 可将其替换为 `.\.venv\Scripts\python.exe`，macOS / Linux 可替换为 `.venv/bin/python`。
 
 仓库只发布神经网络推理所需的 `best.json`。本地训练默认写入 `models/puct-local/`，与仓库模型分开。已有训练目录可继续通过 `--run` 指定。续训需要该目录中的 `checkpoint.pt`，独立评测只需 JSON 模型文件。
 
@@ -175,7 +175,7 @@ python -m castle.selfplay --evaluate models/puct/best.json --margin-weight 0.005
 如果网页训练目录是 `models/puct-demo`，且已有 `checkpoint.pt`，在项目根目录运行以下命令即可追加 10,000 局。使用其他训练目录时请替换 `--run` 路径。网页与命令行一次只能有一个任务写入同一训练目录。
 
 ```powershell
-.\.env312\Scripts\python.exe -m castle.selfplay --run models/puct-demo --resume --preset 10k --target-games 10000
+.\.venv\Scripts\python.exe -m castle.selfplay --run models/puct-demo --resume --preset 10k --target-games 10000
 ```
 
 已激活训练环境时也可运行以下命令。
@@ -201,13 +201,13 @@ python -m castle.selfplay --run models/puct-demo --resume --preset 10k --target-
 采集电脑在项目根目录运行以下命令，假设主机分发的模型已复制到 `UserSettings/latest.json`。
 
 ```powershell
-.\.env312\Scripts\python.exe -m castle.offline --model UserSettings/latest.json --games 1000 --workers 4 --simulations 32 --output UserSettings/exports
+.\.venv\Scripts\python.exe -m castle.offline --model UserSettings/latest.json --games 1000 --workers 4 --simulations 32 --output UserSettings/exports
 ```
 
 把各台电脑的包复制到主机专用目录 `UserSettings/imports/puct-demo`。以下示例要求主机已有 `models/puct-demo/checkpoint.pt`。首次训练时请改用空训练目录，并将 `--resume` 换为 `--initial-model 模型路径`。
 
 ```powershell
-.\.env312\Scripts\python.exe -m castle.selfplay --run models/puct-demo --resume --preset 10k --import-dir UserSettings/imports/puct-demo
+.\.venv\Scripts\python.exe -m castle.selfplay --run models/puct-demo --resume --preset 10k --import-dir UserSettings/imports/puct-demo
 ```
 
 默认用完目录内未训练的对局。追加 `--mix-local` 开启混合模式，追加 `--target-games 500` 限制本次总局数。用 `--games` 控制每轮局数，默认 10k 预设每轮 500 局。若一轮新增决策超过回放池容量，该轮停止且不提交进度，请调小每轮局数后重试。数据包保留在原目录，无需搬运或合并多份检查点。
@@ -259,8 +259,8 @@ python -m castle.samples reanalyze --model models/puct/best.json --simulations 1
 保留 `castle.train` 用于复现实验。以下 Windows PowerShell 命令将权重写入独立文件，相对路径以项目根目录为准。
 
 ```powershell
-.\.env312\Scripts\python.exe -m castle.train --games 24 --epochs 12 --seed 42 --eval-games 32 --output models/my-policy.json
-.\.env312\Scripts\python.exe -m castle.train --resume --games 24 --epochs 4 --seed 123 --output models/my-policy.json
+.\.venv\Scripts\python.exe -m castle.train --games 24 --epochs 12 --seed 42 --eval-games 32 --output models/my-policy.json
+.\.venv\Scripts\python.exe -m castle.train --resume --games 24 --epochs 4 --seed 123 --output models/my-policy.json
 py -m castle.train --evaluate --eval-games 32 --seed 999 --output models/my-policy.json
 ```
 
@@ -283,7 +283,7 @@ py -m castle.train --evaluate --eval-games 32 --seed 999 --output models/my-poli
 
 ```powershell
 py -m unittest discover -s tests -v
-.\.env312\Scripts\python.exe -m unittest discover -s tests -v
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
 未安装 PyTorch 时自动跳过训练测试。`tests/duels.json` 记录原工具 12 个种子的动作轨迹和对照摘要，覆盖每个种子从开局到第 18 手的网页返回值、每步合法动作和终局分项计分。其他测试覆盖阶段切换、存档恢复、搜索中断、指定骰点、残局求解、HTTP 流和离线 BGA 数据。测试不登录真实账号。
