@@ -8,7 +8,7 @@ const states = {
   stopped: '已停止', completed: '已完成', failed: '训练出错'
 };
 const stages = {
-  uploaded: ['已回传，等待任务', '局'], generate: ['生成数据包', '局'], import: ['复盘导入对局', '局'],
+  waiting: ['等待采样', '局'], uploaded: ['已回传，等待任务', '局'], generate: ['生成数据包', '局'], import: ['复盘导入对局', '局'],
   play: ['自博弈', '局'], update: ['网络更新', '次'], baseline: ['对基线评测', '组'],
   champion: ['晋级评测', '组'], save: ['保存检查点', '次'], saved: ['已保存', '次']
 };
@@ -32,6 +32,8 @@ export function initTraining(refreshHistory) {
   const inputs = [...options.querySelectorAll('input')];
   const { address, port, token, packetSize } = form.elements;
   const hosting = () => mode.value === 'host';
+  const { lanMode, follow, backlog } = form.elements;
+  const live = () => hosting() && lanMode.value === 'live';
   const joining = () => mode.value === 'join';
   const generating = () => mode.value === 'generate';
   const importing = () => ['offline', 'mixed'].includes(mode.value);
@@ -52,14 +54,17 @@ export function initTraining(refreshHistory) {
 
   function budget() {
     if (!job) return;
-    const sampling = generating() || hosting() || joining();
+    const sampling = generating() || (hosting() && !live()) || joining();
+    byId('lan-training').hidden = !hosting();
+    byId('lan-follow').hidden = byId('lan-backlog').hidden = backlog.disabled = !live();
+    backlog.min = Math.min(target.valueAsNumber, games.valueAsNumber) || 1;
     options.hidden = sampling;
     for (const input of inputs) input.disabled = sampling;
     byId('lan-fields').hidden = address.disabled = port.disabled = !hosting() && !joining();
     byId('lan-batch').hidden = packetSize.disabled = !hosting();
     byId('lan-code').hidden = token.disabled = !joining();
     for (const field of [target, simulations]) field.closest('label').hidden = field.disabled = joining();
-    workers.closest('label').hidden = workers.disabled = hosting();
+    workers.closest('label').hidden = workers.disabled = hosting() && !live();
     form.elements.lr.setCustomValidity(form.elements.lr.valueAsNumber <= 0 ? '学习率须大于 0' : '');
     byId('job-model').hidden = !generating() && !hosting();
     byId('job-round-size').hidden = games.disabled = sampling;
@@ -67,6 +72,13 @@ export function initTraining(refreshHistory) {
     byId('job-total-label').textContent = hosting() ? '全网新增采样局数' : generating() ? '生成总局数' : '本次追加总局数';
     byId('job-import-info').textContent = imported + (job.active ? '' :
       '待训练 ' + count(job.offlineGames) + ' 局 · 本次最多 ' + count(limit()) + ' 局。导入对局沿用包内搜索次数，本机设置仅影响本机自博弈和评测。');
+    if (live()) {
+      const rounds = Math.ceil(target.valueAsNumber / games.valueAsNumber);
+      byId('job-budget').textContent = '本批共 ' + count(rounds) + ' 轮，凑齐每轮局数自动训练，末轮使用余数。' +
+        '积压包含已分配的对局。生成模型只决定首批采样，训练从' +
+        (job.checkpoint ? '当前检查点继续。' : '服务启动模型开始。') + '仅用于可信局域网，传输未加密。';
+      return;
+    }
     if (hosting() || joining()) {
       byId('job-budget').textContent = hosting()
         ? '填写本机局域网地址。采集机自动领取任务，回传后按种子去重。仅在可信网络使用，数据传输未加密。'
@@ -94,9 +106,11 @@ export function initTraining(refreshHistory) {
     const ending = job?.state === 'finishing';
     fields.disabled = !job || active || changing || Boolean(job?.lan);
     byId('lan-close').disabled = changing;
+    byId('lan-close').hidden = Boolean(active);
+    byId('lan-close').textContent = job?.lan?.live ? '关闭采样端口' : '结束采样并查看待训练对局';
     start.hidden = Boolean(active || job?.lan);
     start.disabled = fields.disabled || Boolean(job?.unavailable);
-    start.textContent = hosting() ? '发布采样任务' : joining() ? '加入采样' : generating() ? '生成数据包' : job?.checkpoint ? '继续训练' : '开始训练';
+    start.textContent = live() ? '发布并自动训练' : hosting() ? '发布采样任务' : joining() ? '加入采样' : generating() ? '生成数据包' : job?.checkpoint ? '继续训练' : '开始训练';
     finish.textContent = generating() ? '本包保存后停止' : '本轮保存后停止';
     pause.hidden = finish.hidden = !active || joining();
     stop.hidden = !active;
@@ -125,6 +139,9 @@ export function initTraining(refreshHistory) {
         address.value = job.lan.address;
         port.value = job.lan.port;
         packetSize.value = job.lan.batch;
+        lanMode.value = job.lan.live ? 'live' : 'collect';
+        follow.value = job.lan.follow;
+        if (job.lan.live) backlog.value = job.lan.backlog;
         source.value = job.lan.model;
       }
       if (job.active) token.value = '';
@@ -186,14 +203,23 @@ export function initTraining(refreshHistory) {
     if (job.lan) {
       const lan = job.lan;
       byId('lan-endpoint').textContent = lan.address + ':' + lan.port + ' · 第 ' + lan.epoch + ' 代';
-      byId('lan-summary').textContent = '采样中 ' + lan.workers + ' 台 · 已分配未回传 ' + count(lan.assigned) +
-        ' 局 · 待训练共 ' + count(job.offlineGames) + ' 局';
-      byId('job-state').textContent = lan.done === lan.target ? '采样完成' : '分发中';
-      byId('job-phase').textContent = '局域网采样';
-      byId('job-count').textContent = count(lan.done) + ' / ' + count(lan.target) + ' 局已合并';
-      byId('job-hint').textContent = '结束采样后可手动启动训练。已合并的对局会保留。';
-      progress.max = lan.target;
-      progress.value = lan.done;
+      const counts = '采样中 ' + lan.workers + ' 台 · 已分配未回传 ' + count(lan.assigned) +
+        ' 局';
+      byId('lan-summary').textContent = counts + (lan.live
+        ? ' · 已回传 ' + count(lan.done) + ' / ' + count(lan.target) + ' 局 · 已训练 ' + count(lan.trained) +
+          ' 局 · 积压 ' + count(lan.done - lan.trained + lan.assigned) + ' / ' + count(lan.backlog)
+        : ' · 待训练共 ' + count(job.offlineGames) + ' 局');
+      if (lan.live) {
+        if (job.state === 'completed') byId('job-hint').textContent = '采样与训练完成，可以关闭采样端口。';
+        else if (job.state === 'running' && p?.stage === 'waiting') byId('job-hint').textContent = '等待本轮对局，已回传数据自动入队。';
+      } else {
+        byId('job-state').textContent = lan.done === lan.target ? '采样完成' : '分发中';
+        byId('job-phase').textContent = '局域网采样';
+        byId('job-count').textContent = count(lan.done) + ' / ' + count(lan.target) + ' 局已合并';
+        byId('job-hint').textContent = '结束采样后可手动启动训练。已合并的对局会保留。';
+        progress.max = lan.target;
+        progress.value = lan.done;
+      }
     } else if (job.mode === 'join' && (job.active || job.state === 'completed')) {
       byId('job-state').textContent = job.active ? '采集中' : '采集完成';
       byId('job-count').textContent = p ? '本机累计 ' + count(p.totalGames) + ' 局' : '正在连接主机…';
@@ -255,7 +281,10 @@ export function initTraining(refreshHistory) {
 
   form.addEventListener('input', budget);
   mode.addEventListener('change', () => {
-    if (hosting()) address.value = job.addresses[0] ?? '';
+    if (hosting()) {
+      address.value = job.addresses[0] ?? '';
+      if (job.models.includes('best')) source.value = 'best';
+    }
     if (joining()) address.value = '';
     if (generating()) target.value = 100;
     else if (importing()) target.value = Math.min(limit() || 1, 1000000);
@@ -303,7 +332,10 @@ export function initTraining(refreshHistory) {
     if (!job || job.active || start.disabled) return;
     const network = { address: address.value.trim(), port: port.valueAsNumber };
     if (hosting()) {
-      send('lan/open', { ...network, batch: packetSize.valueAsNumber, model: source.value, targetGames: target.valueAsNumber,
+      const training = live() ? { live: true, follow: follow.value, backlog: backlog.valueAsNumber,
+        resume: job.checkpoint, settings: { games: games.valueAsNumber, workers: workers.valueAsNumber,
+          ...Object.fromEntries(inputs.map(input => [input.name, input.valueAsNumber])) } } : {};
+      send('lan/open', { ...network, ...training, batch: packetSize.valueAsNumber, model: source.value, targetGames: target.valueAsNumber,
         simulations: simulations.valueAsNumber });
       return;
     }

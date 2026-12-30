@@ -13,8 +13,8 @@ from http.client import HTTPConnection, HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from .history import weight_id
-from .offline import LIMIT, generate, read_package, verify_source
+from .history import read_history, weight_id
+from .offline import LIMIT, generate, import_package, pending, read_package, verify_source
 from .state import check
 
 LEASE_SECONDS = 600
@@ -108,10 +108,35 @@ class Hub:
         self.target = target
         self.simulations = simulations
         self.done = 0
+        self.trained = 0
+        self.inbox = None
+        self.follow = "fixed"
+        self.backlog = target
+        self.halted = False
+        self.seen = {int(n) for row in read_history(training.run) for n in row.get("importedIds", [])}
+        self.seen.update(seed for _, _, seed in pending(training.imports, self.seen))
         self.leases = {}
         self.receipts = {}
         self.nonces = {}
         self.server = None
+
+    def enable_training(self, inbox, follow, backlog, games):
+        check(follow in ("fixed", "latest", "best"), "模型分发策略无效。")
+        check(
+            type(backlog) is int and min(games, self.target) <= backlog <= 1000000,
+            "积压上限至少应容纳一轮对局。",
+        )
+        self.inbox, self.follow, self.backlog = inbox, follow, backlog
+
+    def saved(self, games):
+        self.trained += games
+        if self.follow != "fixed":
+            path = self.training.sources()[self.follow]
+            raw = path.read_bytes()
+            data = json.loads(raw)
+            identity = weight_id(data).hex()
+            if identity != self.identity:
+                self.model, self.identity, self.epoch = raw, identity, data["epoch"]
 
     def listen(self, address):
         try:
@@ -123,6 +148,9 @@ class Hub:
 
     def close(self):
         server, self.server = self.server, None
+        if self.inbox is not None:
+            self.inbox.cancel_join_thread()
+            self.inbox.close()
         if server:
             server.shutdown()
             server.server_close()
@@ -150,6 +178,10 @@ class Hub:
             "epoch": self.epoch,
             "target": self.target,
             "done": self.done,
+            "live": self.inbox is not None,
+            "follow": self.follow,
+            "backlog": self.backlog,
+            "trained": self.trained,
             "simulations": self.simulations,
             "workers": len(self.leases),
             "assigned": sum(v["size"] for v in self.leases.values()),
@@ -158,7 +190,7 @@ class Hub:
     def handle(self, route, body):
         self.expire()
         if route == "/model":
-            return self.model
+            return self.leases[body.decode("ascii")]["model"] if body else self.model
         if route == "/submit":
             ticket = body[:32].decode("ascii")
             raw = body[32:]
@@ -172,14 +204,24 @@ class Hub:
                 path.write_bytes(raw)
                 package = read_package(path)
                 check(
-                    package["model"] == self.identity
-                    and package["epoch"] == self.epoch
+                    package["model"] == lease["identity"]
+                    and package["epoch"] == lease["epoch"]
                     and package["simulations"] == self.simulations
                     and len(package["games"]) == lease["size"],
                     "采样参数不匹配",
                 )
-                added = self.training.upload(path, hub=self)["added"]
-            self.done += added
+                training = self.training
+                import_package(path, training.imports, training.run, training.initial)
+            stored = training.imports / (digest.hex() + ".gz")
+            entries = []
+            for index, game in enumerate(package["games"]):
+                seed = game["seed"]
+                if seed not in self.seen:
+                    self.seen.add(seed)
+                    entries.append((stored, index, seed))
+            if entries and self.inbox is not None:
+                self.inbox.put(entries)
+            self.done += len(entries)
             self.receipts[ticket] = digest
             del self.leases[ticket]
             return {"done": self.done, "complete": self.done == self.target}
@@ -190,14 +232,33 @@ class Hub:
             return {}
         for ticket, lease in self.leases.items():
             if lease["client"] == client:
-                return {"ticket": ticket, "games": lease["size"], "simulations": self.simulations}
-        left = self.target - self.done - sum(v["size"] for v in self.leases.values())
+                return self.assignment(ticket, lease)
+        limit = min(self.target, self.trained + self.backlog)
+        left = limit - self.done - sum(v["size"] for v in self.leases.values())
+        if self.halted:
+            return {"complete": True}
         if left == 0:
             return {"complete": self.done == self.target}
         ticket = secrets.token_hex(16)
         size = min(left, self.batch)
-        self.leases[ticket] = {"client": client, "size": size, "until": time.monotonic() + LEASE_SECONDS}
-        return {"ticket": ticket, "games": size, "simulations": self.simulations}
+        lease = self.leases[ticket] = {
+            "client": client,
+            "size": size,
+            "until": time.monotonic() + LEASE_SECONDS,
+            "model": self.model,
+            "identity": self.identity,
+            "epoch": self.epoch,
+        }
+        return self.assignment(ticket, lease)
+
+    def assignment(self, ticket, lease):
+        return {
+            "ticket": ticket,
+            "games": lease["size"],
+            "simulations": self.simulations,
+            "identity": lease["identity"],
+            "epoch": lease["epoch"],
+        }
 
 
 def connection(address, port, token):
@@ -249,8 +310,7 @@ def collect(remote, workers, output, progress, check_stop):
 
     with tempfile.TemporaryDirectory() as tmp:
         model = Path(tmp) / "model.json"
-        model.write_bytes(call("/model"))
-        epoch = json.loads(model.read_bytes())["epoch"]
+        version = None
         count = 0
         while True:
             task = call("/claim", client)
@@ -262,6 +322,16 @@ def collect(remote, workers, output, progress, check_stop):
                     time.sleep(1)
                 continue
             ticket = task["ticket"].encode()
+            epoch = task["epoch"]
+            if version != (task["identity"], epoch):
+                raw = call("/model", ticket)
+                data = json.loads(raw)
+                check(
+                    weight_id(data).hex() == task["identity"] and data["epoch"] == epoch,
+                    "分发权重与任务不匹配。",
+                )
+                model.write_bytes(raw)
+                version = (task["identity"], epoch)
             renewed = time.monotonic()
 
             def report(ticket=ticket, count=count, **frame):

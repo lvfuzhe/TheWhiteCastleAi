@@ -70,7 +70,7 @@ def worker(argv, connection, command):
             connection.send(("paused", None))
             while command.value == PAUSE:
                 time.sleep(0.1)
-        if command.value == STOP or (command.value == FINISH and frame["stage"] == "saved"):
+        if command.value == STOP or (command.value == FINISH and frame["stage"] in ("saved", "waiting")):
             raise Stopped
 
     try:
@@ -82,6 +82,10 @@ def worker(argv, connection, command):
         check_stop(command)
         if isinstance(argv, dict) and "remote" in argv:
             lan.collect(**argv, progress=progress, check_stop=partial(check_stop, command))
+        elif isinstance(argv, dict) and "inbox" in argv:
+            args = parse_args(argv["options"])
+            args.inbox = argv["inbox"]
+            train(args, progress, partial(check_stop, command))
         elif isinstance(argv, dict):
             generate(**argv, progress=progress, check_stop=partial(check_stop, command))
         else:
@@ -134,6 +138,7 @@ class Training:
     def network(self, action, data):
         with self.lock:
             if action == "close":
+                check(not self.monitor, "请先停止联机训练。")
                 if self.hub:
                     self.hub.close()
                     self.hub = None
@@ -146,13 +151,34 @@ class Training:
             hub = lan.Hub(
                 self, data["model"], data["targetGames"], data["simulations"], data.get("batch", 100)
             )
+            live = data.get("live", False)
+            check(type(live) is bool, "请指定采样模式。")
+            if live:
+                options = data["settings"]
+                validate(options)
+                options = options | {"targetGames": hub.target, "simulations": hub.simulations}
+                hub.enable_training(
+                    multiprocessing.get_context("spawn").Queue(),
+                    data.get("follow", "best"),
+                    data.get("backlog", 2000),
+                    options.get("games", PARAMETERS["games"][1]),
+                )
             hub.listen(address)
             self.hub = hub
+            if live:
+                try:
+                    return self.start(
+                        {"mode": "offline", "resume": data["resume"], "settings": options}, hub
+                    )
+                except Exception:
+                    hub.close()
+                    self.hub = None
+                    raise
             return self.status()
 
-    def upload(self, path, hub=None):
+    def upload(self, path):
         with self.lock:
-            check(self.hub is hub and not self.closing and self.monitor is None, "任务运行时请勿导入。")
+            check(self.hub is None and not self.closing and self.monitor is None, "任务运行时请勿导入。")
             rows = read_history(self.run)
             before = self.available_games(rows)
             initial = None if (self.run / "checkpoint.pt").is_file() else self.initial
@@ -196,10 +222,10 @@ class Training:
                 "totalGames": last.get("totalGames"),
             }
 
-    def start(self, data):
+    def start(self, data, hub=None):
         with self.lock:
             check(not self.closing and self.monitor is None, "已有训练任务正在运行。")
-            check(not self.hub, "请先结束局域网采样，再开始合并训练。")
+            check(self.hub is hub, "请先结束局域网采样，再开始合并训练。")
             current = self.status()
             check(not current["unavailable"], current["unavailable"])
             check(data.get("resume") is current["checkpoint"], "检查点已变化，请刷新后重试。")
@@ -234,6 +260,9 @@ class Training:
                     "workers": settings["workers"],
                     "simulations": settings["simulations"],
                 }
+            elif hub is not None:
+                argv.extend(["--import-dir", str(self.imports)])
+                argv = {"options": argv, "inbox": hub.inbox}
             elif mode != "local":
                 limit = current["offlineGames"] * (2 if mode == "mixed" else 1)
                 check(settings["targetGames"] <= limit, f"导入数据不足，本次最多训练 {limit} 局。")
@@ -265,6 +294,14 @@ class Training:
                 with self.lock:
                     if event == "progress":
                         self.progress = value
+                        if self.hub and value["stage"] == "saved":
+                            try:
+                                self.hub.saved(value["roundGames"])
+                            except OSError, ValueError, KeyError, TypeError:
+                                self.hub.halted = True
+                                self.command.value = STOP
+                                self.error = "本轮已保存，但分发权重读取失败。请检查模型文件。"
+
                         if self.state == "starting":
                             self.state = "running"
                     elif event == "paused":
@@ -280,8 +317,15 @@ class Training:
             process.join()
             process.close()
             with self.lock:
+                if self.hub and self.error:
+                    result, error = "failed", self.error
                 self.state, self.error = result, error
                 self.monitor = None
+                if self.hub:
+                    self.hub.halted = True
+                    if result != "completed":
+                        self.hub.close()
+                        self.hub = None
 
     def control(self, op, data):
         allowed = {
@@ -296,6 +340,10 @@ class Training:
             )
             states, code, state = allowed[op]
             check(self.state in states, "当前训练状态无法执行该操作。")
+            if self.hub and op in ("finish", "stop"):
+                self.hub.halted = True
+                if op == "finish" and (not self.progress or self.progress["stage"] in ("waiting", "saved")):
+                    code = STOP
             self.state = state
             self.command.value = code
             return self.status()

@@ -1,13 +1,49 @@
 import gzip
 import importlib.util
 import json
+import multiprocessing
+import socket
 import tempfile
 import unittest
+from collections import deque
 from pathlib import Path
+from unittest.mock import patch
 
 from castle import lan
 from castle.policy import MODEL
 from castle.training import Training
+
+
+def simulate_rounds(argv, connection, command):
+    """Consume the real queue and replay samples without updating a network."""
+    from castle.offline import offline_examples
+    from castle.selfplay import live_round, parse_args
+
+    args = parse_args(argv["options"])
+    buffer, used = deque(), set()
+    remaining = args.target_games
+    for number in range(1, args.epochs + 1):
+        count = min(remaining, args.games)
+        entries = live_round(argv["inbox"], buffer, count, used, lambda *args: None)
+        for seed, _ in offline_examples(entries, args.run, args.initial_model):
+            used.add(seed)
+        remaining -= count
+        connection.send(
+            (
+                "progress",
+                {
+                    "stage": "saved",
+                    "roundGames": count,
+                    "round": number,
+                    "epoch": number,
+                    "target": 1,
+                    "done": 1,
+                    "totalGames": len(used),
+                },
+            )
+        )
+    connection.send(("completed", None))
+    connection.close()
 
 
 class LanTests(unittest.TestCase):
@@ -25,6 +61,80 @@ class LanTests(unittest.TestCase):
 
     def call(self, route, body=b""):
         return lan.request(**self.remote, route=route, body=body)
+
+    def test_promotion_and_fixed_distribution(self):
+        self.training.run.mkdir()
+        hub = self.hub
+        hub.enable_training(multiprocessing.get_context("spawn").Queue(), "best", 5, 5)
+        data = json.loads(hub.model)
+        (self.training.run / "best.json").write_bytes(hub.model)
+        data["epoch"] = 70
+        data["weights"]["priorRemaining"] = 42
+        (self.training.run / "latest.json").write_text(json.dumps(data))
+        hub.saved(5)
+        self.assertEqual(hub.epoch, 69)
+        (self.training.run / "best.json").write_text(json.dumps(data))
+        hub.saved(5)
+        self.assertEqual(hub.epoch, 70)
+        hub.follow = "fixed"
+        (self.training.run / "best.json").write_bytes(self.model.read_bytes())
+        hub.saved(5)
+        self.assertEqual(hub.epoch, 70)
+
+    def test_backlog_and_pinned_weights(self):
+        hub = self.hub
+        with self.assertRaises(ValueError):
+            hub.enable_training(None, "latest", 4, 5)
+        hub.batch = 2
+        hub.enable_training(multiprocessing.get_context("spawn").Queue(), "latest", 3, 2)
+        first = self.call("/claim", b"a" * 32)
+        old = self.call("/claim", b"b" * 32)
+        self.assertEqual(old["games"], 1)
+        self.assertEqual(self.call("/claim", b"c" * 32), {"complete": False})
+        del hub.leases[first["ticket"]]
+        hub.done = 2
+        self.assertEqual(self.call("/claim", b"c" * 32), {"complete": False})
+        self.training.run.mkdir()
+        data = json.loads(hub.model)
+        data["epoch"] = 70
+        data["weights"]["priorRemaining"] = 42
+        (self.training.run / "latest.json").write_text(json.dumps(data))
+        hub.saved(2)
+        new = self.call("/claim", b"c" * 32)
+        self.assertEqual(new["epoch"], 70)
+        self.assertEqual(self.call("/model", old["ticket"].encode()), self.model.read_bytes())
+        self.assertEqual(json.loads(self.call("/model", new["ticket"].encode())), data)
+
+    @unittest.skipUnless(importlib.util.find_spec("torch"), "requires torch")
+    def test_live_queue_with_simulated_training(self):
+        self.hub.close()
+        self.training.hub = None
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        data = {
+            "address": "127.0.0.1",
+            "port": port,
+            "model": "initial",
+            "simulations": 2,
+            "targetGames": 3,
+            "batch": 2,
+            "live": True,
+            "resume": False,
+            "settings": {"games": 2},
+            "backlog": 2,
+            "follow": "fixed",
+        }
+        with patch("castle.training.worker", simulate_rounds):
+            status = self.training.network("open", data)
+        monitor = self.training.monitor
+        remote = lan.connection(data["address"], port, status["lan"]["token"])
+        lan.collect(remote, 1, self.training.exports, lambda **p: None, lambda: None)
+        monitor.join(30)
+        self.assertEqual(self.training.state, "completed")
+        self.assertEqual(self.training.hub.trained, 3)
+        self.assertEqual(self.training.progress["round"], 2)
+        self.assertFalse(self.training.run.exists())
 
     def test_claims_and_expiration(self):
         with self.assertRaises(ValueError):

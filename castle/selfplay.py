@@ -7,6 +7,7 @@ import math
 import random
 from collections import deque
 from pathlib import Path
+from queue import Empty
 from time import perf_counter
 
 import numpy as np
@@ -179,6 +180,18 @@ def write_history(run, rows):
     tmp.replace(path)
 
 
+def live_round(inbox, buffer, games, used, notify):
+    while len(buffer) < games:
+        notify("waiting", len(buffer), games)
+        try:
+            buffer.extend(inbox.get(timeout=0.5))
+        except Empty:
+            continue
+    entries = [buffer.popleft() for _ in range(games)]
+    check(all(seed not in used for _, _, seed in entries), "收到检查点中已使用的对局。")
+    return entries
+
+
 def train(args, progress=None, check_stop=None):
     args.run.mkdir(parents=True, exist_ok=True)
     # Also exclude a second server or a simultaneous command-line trainer.
@@ -235,7 +248,9 @@ def _train(args, progress, check_stop):
 
     folder = getattr(args, "import_dir", None)
     initial = getattr(args, "initial_model", None)
-    if folder:
+    inbox = getattr(args, "inbox", None)
+    buffer = deque()
+    if folder and inbox is None:
         entries = list(pending(folder, used, args.run, initial))
         check(entries, "没有可训练的新对局，请导入其他自博弈包。")
         multiplier = 2 if args.mix_local else 1
@@ -300,6 +315,10 @@ def _train(args, progress, check_stop):
             remaining -= games
             decisions = 0
             imported = []
+            if inbox is not None:
+                entries = live_round(inbox, buffer, games, used, notify)
+                stream = offline_examples(entries, args.run, initial)
+                multiplier = 1
             if folder:
                 # Allocate alternate games globally, even across odd-sized rounds.
                 offset = (epoch - start_epoch) * args.games
@@ -411,6 +430,7 @@ def _train(args, progress, check_stop):
                 1,
                 1,
                 totalGames=total,
+                roundGames=games,
                 searchSamples=len(extra),
                 loss=report["loss"],
                 best=best_epoch,

@@ -100,6 +100,16 @@
                 <datalist id="lan-addresses"></datalist>
                 <label>采样端口<input name="port" type="number" min="1024" max="65535" value="5078" required disabled></label>
                 <label id="lan-batch">每包局数<input name="packetSize" type="number" min="1" max="100" value="100" required disabled></label>
+                <label id="lan-training">训练方式<select name="lanMode">
+                  <option value="live">边采样边训练</option>
+                  <option value="collect">仅采样，稍后训练</option>
+                </select></label>
+                <label id="lan-follow">分发策略<select name="follow">
+                  <option value="best">跟随晋级模型</option>
+                  <option value="latest">跟随最新模型</option>
+                  <option value="fixed">固定起始模型</option>
+                </select></label>
+                <label id="lan-backlog">最大积压局数<input name="backlog" type="number" min="1" max="1000000" value="2000" required disabled></label>
                 <label id="lan-code">配对码<input name="token" autocomplete="off" spellcheck="false" pattern="[0-9a-fA-F]{32}" required disabled></label>
               </div>
               <label id="job-model" hidden>生成模型<select name="source"></select></label>
