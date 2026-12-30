@@ -395,6 +395,11 @@ def _train(args, progress, check_stop):
             remember(current)
             save(sources_path, sources)
             save(args.run / "latest.json", current)
+            interval = getattr(args, "save_every", 0)
+            if interval and (epoch - start_epoch + 1) % interval == 0:
+                history = args.run / "history"
+                history.mkdir(exist_ok=True)
+                save(history / f"epoch-{epoch:06d}.json", current)
             if save_best or best_epoch == epoch:
                 save(best_path, current if best_epoch == epoch else champion_export)
                 save_best = False
@@ -454,6 +459,7 @@ def parse_args(argv=None):
     duration.add_argument(
         "--target-games", type=int, help="additional self-play games, including a partial final round"
     )
+    parser.add_argument("--save-every", type=int, default=0, help="archive every N rounds of this job")
     parser.add_argument("--workers", type=int)
     parser.add_argument("--simulations", type=int, help="per decision, 0 for policy-only evaluation")
     parser.add_argument("--eval-games", type=int, help="paired seeds per opponent")
@@ -486,6 +492,7 @@ def parse_args(argv=None):
     if (
         min(args.games, args.epochs, args.eval_games, args.workers, args.capacity, args.batch_size) < 1
         or not 0 <= args.sample_share < 1
+        or args.save_every < 0
         or args.updates < 0
         or args.simulations < (0 if args.evaluate else 1)
         or not 0 <= args.seed < 2**30 - args.eval_games

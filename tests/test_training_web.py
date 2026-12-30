@@ -61,9 +61,24 @@ class TrainingWebTests(unittest.TestCase):
     def test_validation_and_no_arbitrary_output_paths(self):
         job = self.api("training/status")
         self.assertFalse(job["active"])
-        self.assertEqual(job["settings"]["samplePercent"], 20)
+        for key, value in {
+            "samplePercent": 0,
+            "lr": 0.00005,
+            "simulations": 64,
+            "evalGames": 8,
+            "targetGames": 15000,
+            "games": 500,
+            "epochs": 30,
+            "saveEvery": 10,
+            "batchSize": 256,
+            "capacity": 65536,
+        }.items():
+            self.assertEqual(job["settings"][key], value)
+        validate({"lr": 0.00002, "saveEvery": 0, "updates": 12, "samplePercent": 15})
         for settings in (
             {"epochs": 0},
+            {"saveEvery": -1},
+            {"lr": 0},
             {"targetGames": 0},
             {"games": 1.5},
             {"workers": True},

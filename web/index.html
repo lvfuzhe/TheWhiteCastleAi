@@ -102,7 +102,16 @@
               <label><span id="job-total-label">本次追加总局数</span><input type="number" name="targetGames" min="1" max="1000000" required></label>
               <label id="job-round-size"><span>每轮总局数</span><input type="number" name="games" min="1" max="10000" required></label>
               <label>并行进程数<input type="number" name="workers" min="1" max="32" required value="4"></label>
-              <label>每步搜索次数<input type="number" name="simulations" min="1" max="4096" required value="32"></label>
+              <label>每步搜索次数<input type="number" name="simulations" min="1" max="4096" required value="64"></label>
+              <div id="job-training-options">
+                <label>学习率<input type="number" name="lr" min="0" max="0.1" step="any" required></label>
+                <label>每个对手评测组数<input type="number" name="evalGames" min="1" max="1000" required></label>
+                <label>批大小<input type="number" name="batchSize" min="1" max="2048" required></label>
+                <label>回放池容量<input type="number" name="capacity" min="1" max="262144" required></label>
+                <label>每轮更新次数（0 自动）<input type="number" name="updates" min="0" max="10000" required></label>
+                <label>手动样本上限 (%)<input type="number" name="samplePercent" min="0" max="99" required></label>
+                <label>每隔几轮存档（0 关闭）<input type="number" name="saveEvery" min="0" max="10000" required></label>
+              </div>
             </fieldset>
             <p id="job-budget"></p>
             <div class="job-actions">

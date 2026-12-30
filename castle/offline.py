@@ -218,7 +218,7 @@ def main():
     parser.add_argument("--output", type=Path, default=Path("UserSettings/exports"))
     parser.add_argument("--games", type=int, default=100)
     parser.add_argument("--workers", type=int, default=4)
-    parser.add_argument("--simulations", type=int, default=32)
+    parser.add_argument("--simulations", type=int, default=64)
     generate(**vars(parser.parse_args()))
 
 

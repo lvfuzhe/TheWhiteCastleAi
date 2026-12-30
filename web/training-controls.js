@@ -28,6 +28,8 @@ export function initTraining(refreshHistory) {
   const fields = byId('job-settings');
   const games = form.elements.games, target = form.elements.targetGames;
   const { mode, source, workers, simulations } = form.elements;
+  const options = byId('job-training-options');
+  const inputs = [...options.querySelectorAll('input')];
   const generating = () => mode.value === 'generate';
   const importing = () => ['offline', 'mixed'].includes(mode.value);
   const limit = () => job.offlineGames * (mode.value === 'mixed' ? 2 : 1);
@@ -47,12 +49,15 @@ export function initTraining(refreshHistory) {
 
   function budget() {
     if (!job) return;
+    options.hidden = generating();
+    for (const input of inputs) input.disabled = generating();
+    form.elements.lr.setCustomValidity(form.elements.lr.valueAsNumber <= 0 ? '学习率须大于 0' : '');
     byId('job-model').hidden = !generating();
     byId('job-round-size').hidden = games.disabled = generating();
     byId('job-import').hidden = !importing();
     byId('job-total-label').textContent = generating() ? '生成总局数' : '本次追加总局数';
     byId('job-import-info').textContent = imported + (job.active ? '' :
-      '待训练 ' + count(job.offlineGames) + ' 局 · 本次最多 ' + count(limit()) + ' 局');
+      '待训练 ' + count(job.offlineGames) + ' 局 · 本次最多 ' + count(limit()) + ' 局。导入对局沿用包内搜索次数，本机设置仅影响本机自博弈和评测。');
     if (generating()) {
       byId('job-budget').textContent = '每 100 局保存一包，末包保留余数。输出目录 ' + job.exports;
       return;
@@ -61,7 +66,7 @@ export function initTraining(refreshHistory) {
     const rounds = Math.ceil(total / size);
     const text = total && size && games.validity.valid && target.validity.valid
       ? '共 ' + count(rounds) + ' 轮 · 末轮 ' + count(total % size || size) + ' 局 · 另评测 ' +
-        count(rounds * 4 * job.settings.evalGames) + ' 局'
+        count(rounds * 4 * form.elements.evalGames.valueAsNumber) + ' 局'
       : '请填写有效的追加总局数和每轮局数';
     const offline = importing() ? ' · 导入 ' + count(Math.ceil(total / (mode.value === 'mixed' ? 2 : 1))) + ' 局' : '';
     byId('job-budget').textContent = text + offline + (usable == null ? '' : ' · 可用手动样本 ' + count(usable) + ' 个');
@@ -99,7 +104,9 @@ export function initTraining(refreshHistory) {
       mode.value = job.mode;
       workers.value = job.settings.workers;
       simulations.value = job.settings.simulations;
-      games.value = job.settings.games;
+      if (!generating()) games.value = job.settings.games;
+      else if (!games.value) games.value = 500;
+      for (const input of inputs) input.value = job.settings[input.name];
       const savedRounds = stopped && p ? p.round - (p.stage === 'saved' ? 0 : 1) : 0;
       const remaining = job.settings.targetGames - savedRounds * job.settings.games;
       target.value = remaining > 0 ? remaining : job.settings.targetGames;
@@ -205,8 +212,7 @@ export function initTraining(refreshHistory) {
   mode.addEventListener('change', () => {
     if (generating()) target.value = 100;
     else if (importing()) target.value = Math.min(limit() || 1, 1000000);
-    else target.value = 10000;
-    games.value = 500;
+    else target.value = 15000;
     budget();
     controls();
   });
@@ -244,6 +250,7 @@ export function initTraining(refreshHistory) {
     if (!job || job.active || start.disabled) return;
     send('start', { mode: mode.value, model: source.value, resume: job.checkpoint, settings: {
       games: generating() ? 100 : games.valueAsNumber, targetGames: target.valueAsNumber,
+      ...Object.fromEntries(inputs.filter(input => input.validity.valid && input.value).map(input => [input.name, input.valueAsNumber])),
       workers: workers.valueAsNumber, simulations: simulations.valueAsNumber
     } });
   });
