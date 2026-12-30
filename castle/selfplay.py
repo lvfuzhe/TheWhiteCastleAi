@@ -16,18 +16,15 @@ from torch.nn import functional as F
 from torch.nn.utils.rnn import pad_sequence
 
 from .arena import Arena, summarize
-from .dataset import Dataset, action_key, restore_state
 from .devices import DEVICES, fallback, resolve
 from .history import games_at, read_history, weight_id
-from .neural import DECAY_GAMES, FORMAT, MARGIN_SCALE, SCORE_SCALE, Network, NeuralPolicy, batch, observe
+from .neural import DECAY_GAMES, FORMAT, Network, NeuralPolicy, batch
 from .offline import offline_examples, pending
 from .policy import Policy
 from .presets import SMALL, TEN_K
 from .runlock import exclusive
 from .search import margin_weight
 from .state import check
-from .storage import DEFAULT_DIR
-from .tree import decision_moves
 
 
 def pack(samples):
@@ -58,19 +55,6 @@ def unpack(data):
         values,
         strict=True,
     )
-
-
-def training_example(row):
-    state = restore_state(row["state"])
-    moves = decision_moves(state)
-    counts = np.array([row["counts"][action_key(m)] for m in moves], dtype=np.float32)
-    label = None
-    if row["value"] is not None:
-        win, own, rival = row["value"]
-        label = np.array(
-            [win, (own - rival) / MARGIN_SCALE, (own + rival) / (2 * SCORE_SCALE) - 0.5], dtype=np.float32
-        )
-    return (*observe(state, moves), counts / counts.sum(), label)
 
 
 def update(net, optimizer, samples):
@@ -142,18 +126,16 @@ class Learner:
         return losses
 
 
-def fit_round(learner, pool, extra, size, updates, rng, notify):
+def fit_round(learner, pool, size, updates, rng, notify):
     before = rng.getstate()
 
     def batches():
         rng.setstate(before)
-        for index in range(updates):
-            examples = [training_example(row) for row in extra[index::updates]]
-            examples.extend(rng.sample(pool, size - len(examples)))
-            yield examples
+        for _ in range(updates):
+            yield rng.sample(pool, size)
 
     def update_progress(done, loss):
-        notify("update", done, updates, loss=loss, searchSamples=len(extra))
+        notify("update", done, updates, loss=loss)
 
     return learner.fit(batches, update_progress)
 
@@ -219,8 +201,6 @@ def _train(args, progress, check_stop):
     epoch = best_epoch = total = best_total = 0
     rows = []
     used = set()
-    library = Dataset(getattr(args, "samples", DEFAULT_DIR / "samples.sqlite3"))
-    share = getattr(args, "sample_share", 0)
     seed = args.seed
     if args.resume:
         check(checkpoint.is_file(), "未找到 checkpoint.pt，请检查 --run 指定的续训目录。")
@@ -343,15 +323,8 @@ def _train(args, progress, check_stop):
             ratio = 1.5 if getattr(args, "preset", None) == "10k" else 1.0
             updates = args.updates or math.ceil(decisions * ratio / args.batch_size)
             size = min(args.batch_size, len(pool))
-            quota = min(size - 1, int(size * share))
-            # At most once per position per epoch, even when very few user games are available.
-            extra = (
-                list(library.records(limit=quota * updates, rng=random.Random(f"samples:{seed}:{epoch}")))
-                if quota
-                else []
-            )
             net.prior_remaining.sub_(games).clamp_(min=0)
-            losses = fit_round(learner, pool, extra, size, updates, rng, notify)
+            losses = fit_round(learner, pool, size, updates, rng, notify)
             arena.sync()
             start = 2**30 + rng.randrange(2**30 - args.eval_games)
             stats = arena.evaluate(
@@ -379,13 +352,10 @@ def _train(args, progress, check_stop):
                 simulations=args.simulations,
                 workers=args.workers,
                 evalGames=args.eval_games,
-                sampleShare=share,
                 requestedUpdates=args.updates,
                 marginWeight=policy.margin_weight,
                 decisions=decisions,
                 replay=len(replay),
-                searchSamples=len(extra),
-                exactSamples=sum(row["value"] is not None for row in extra),
                 updates=updates,
                 loss=sum(losses) / updates,
                 evalStart=start,
@@ -431,7 +401,6 @@ def _train(args, progress, check_stop):
                 1,
                 totalGames=total,
                 roundGames=games,
-                searchSamples=len(extra),
                 loss=report["loss"],
                 best=best_epoch,
             )
@@ -450,13 +419,6 @@ def parse_args(argv=None):
         "--device", choices=DEVICES, default="auto", help="network updates or standalone evaluation"
     )
     parser.add_argument("--inference-device", choices=DEVICES, help="self-play and evaluation inference")
-    parser.add_argument("--samples", type=Path, default=DEFAULT_DIR / "samples.sqlite3")
-    parser.add_argument(
-        "--sample-share",
-        type=float,
-        default=0.2,
-        help="maximum local search fraction per batch, 0 disables mixing",
-    )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--resume", action="store_true")
     mode.add_argument(
@@ -511,7 +473,6 @@ def parse_args(argv=None):
         )
     if (
         min(args.games, args.epochs, args.eval_games, args.workers, args.capacity, args.batch_size) < 1
-        or not 0 <= args.sample_share < 1
         or args.save_every < 0
         or args.updates < 0
         or args.simulations < (0 if args.evaluate else 1)

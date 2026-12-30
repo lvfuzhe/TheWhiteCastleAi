@@ -27,7 +27,6 @@ PARAMETERS = {
     "simulations": ("--simulations", 64, 1, 4096),
     "workers": ("--workers", TEN_K["workers"], 1, 32),
     "evalGames": ("--eval-games", 8, 1, 1000),
-    "samplePercent": ("--sample-share", 0, 0, 99),
     "batchSize": ("--batch-size", TEN_K["batch_size"], 1, 2048),
     "capacity": ("--capacity", TEN_K["capacity"], 1, 262144),
     "updates": ("--updates", TEN_K["updates"], 0, 10000),
@@ -101,12 +100,11 @@ def worker(argv, connection, command):
 
 
 class Training:
-    def __init__(self, run, initial, samples):
+    def __init__(self, run, initial, data_dir):
         self.run = run
         self.initial = initial
-        self.samples = samples
-        self.imports = samples.parent / "imports" / run.name
-        self.exports = samples.parent / "exports"
+        self.imports = data_dir / "imports" / run.name
+        self.exports = data_dir / "exports"
         self.mode = "local"
         self.hub = None
         self.addresses = lan.addresses()
@@ -238,11 +236,11 @@ class Training:
                 # Clients without a goal retain their original one-round default.
                 settings["epochs"] = data["settings"].get("epochs", 1)
                 settings["targetGames"] = settings["games"] * settings["epochs"]
-            argv = ["--preset", "10k", "--run", str(self.run), "--samples", str(self.samples)]
+            argv = ["--preset", "10k", "--run", str(self.run)]
             argv += ["--resume"] if data["resume"] else ["--initial-model", str(self.initial)]
             for key, value in settings.items():
                 if key != "epochs" and value is not None:
-                    argv.extend([PARAMETERS[key][0], str(value / 100 if key == "samplePercent" else value)])
+                    argv.extend([PARAMETERS[key][0], str(value)])
             mode = data.get("mode", "local")
             check(mode in ("generate", "local", "offline", "mixed", "join"), "未知训练模式。")
             if mode == "join":

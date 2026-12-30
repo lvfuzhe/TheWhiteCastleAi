@@ -16,7 +16,6 @@ from urllib.parse import urlsplit
 from . import experiment
 from .bga import Login
 from .devices import DEVICES
-from .samples import import_archives
 from .search import margin_weight
 from .storage import DEFAULT_DIR
 from .workspace import Workspace
@@ -31,8 +30,6 @@ MEDIA = {
 }
 GET = {
     "experiment",
-    "samples",
-    "samples/export",
     "training",
     "training/status",
     "catalog",
@@ -54,9 +51,6 @@ POST = {
     "training/resume",
     "training/finish",
     "training/stop",
-    "samples",
-    "samples/merge",
-    "samples/archives",
     "setup",
     "policy/select",
     "position",
@@ -175,30 +169,15 @@ class Handler(BaseHTTPRequestHandler):
             self.respond({"error": "未知接口。"}, 404)
             return
         ws = self.server.workspace
-        if op == "samples/export":
-            with tempfile.TemporaryDirectory() as folder:
-                path = Path(folder) / "castle-samples.jsonl.gz"
-                ws.samples.export(path)
-                with path.open("rb") as stream:
-                    self.headers_for(200, "application/gzip", path.stat().st_size)
-                    shutil.copyfileobj(stream, self.wfile)
-            return
-        if op in ("samples/merge", "training/import"):
+        if op == "training/import":
             size = int(self.headers.get("Content-Length", 0))
             if not 0 < size <= 64 * 1024 * 1024:
-                self.respond({"error": "请选择不超过 64 MB 的样本包，更大文件可用命令行合并。"}, 413)
+                self.respond({"error": "请选择不超过 64 MB 的对局包。"}, 413)
                 return
             with tempfile.TemporaryDirectory() as folder:
                 package = Path(folder) / "import.gz"
                 package.write_bytes(self.rfile.read(size))
-                if op == "training/import":
-                    self.respond(ws.training.upload(package))
-                    return
-                try:
-                    changed = ws.samples.merge([package])
-                except ValueError as exc:
-                    raise ValueError("样本包不完整或与当前规则不兼容，已撤销本包合并。") from exc
-            self.respond({"changed": changed})
+                self.respond(ws.training.upload(package))
             return
         data = None
         if post:
@@ -215,8 +194,6 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(experiment.status())
         elif op.startswith("experiment/"):
             self.respond(experiment.control(op.split("/")[1]))
-        elif op == "samples/archives":
-            self.respond({"changed": import_archives(ws.samples, ws.store.root, [])})
         elif op in ("search", "compare"):
             self.stream(ws.start(data, op == "compare"))
         elif op == "memory":

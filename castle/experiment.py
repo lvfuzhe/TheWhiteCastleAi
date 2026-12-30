@@ -107,8 +107,6 @@ def execute(state):
                     str(budget),
                     "--seed",
                     str(SEED),
-                    "--sample-share",
-                    "0",
                     "--inference-device",
                     "cpu",
                     "--eval-games",

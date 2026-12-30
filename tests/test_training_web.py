@@ -62,7 +62,6 @@ class TrainingWebTests(unittest.TestCase):
         job = self.api("training/status")
         self.assertFalse(job["active"])
         for key, value in {
-            "samplePercent": 0,
             "lr": 0.00005,
             "simulations": 64,
             "evalGames": 8,
@@ -74,7 +73,7 @@ class TrainingWebTests(unittest.TestCase):
             "capacity": 65536,
         }.items():
             self.assertEqual(job["settings"][key], value)
-        validate({"lr": 0.00002, "saveEvery": 0, "updates": 12, "samplePercent": 15})
+        validate({"lr": 0.00002, "saveEvery": 0, "updates": 12})
         for settings in (
             {"epochs": 0},
             {"saveEvery": -1},
@@ -83,7 +82,6 @@ class TrainingWebTests(unittest.TestCase):
             {"games": 1.5},
             {"workers": True},
             {"lr": float("nan")},
-            {"samplePercent": 100},
             {"run": "models/puct"},
             {"samples": "other.db"},
         ):
@@ -206,4 +204,4 @@ class TrainingWebTests(unittest.TestCase):
         self.assertEqual(status["settings"]["updates"], 0)
         self.assertEqual(status["settings"]["batchSize"], 256)
         self.assertEqual(status["settings"]["capacity"], 65536)
-        self.assertEqual(status["settings"]["epochs"], 20)
+        self.assertEqual(status["settings"]["epochs"], 30)

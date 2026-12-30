@@ -142,8 +142,6 @@ class Legacy:
 
 
 def checkpoint(tree):
-    if tree.sample_source is None:
-        tree.sample_source = uuid.uuid4().hex
 
     def capture(node):
         if node.legacy:
@@ -172,7 +170,6 @@ def checkpoint(tree):
             "edges": edges,
             "proof": [node.value, node.best.link if node.best else None] if node.certificate else None,
             "restricted": node.restricted,
-            "biased": node.biased,
             "streak": node.streak,
             "trials": [[list(cmds), n] for cmds, n in node.trials.items()],
         }
@@ -180,8 +177,6 @@ def checkpoint(tree):
     return {
         "root": capture(tree.root),
         "rolloutMode": tree.rollout_mode,
-        "sampleSource": tree.sample_source,
-        "modified": tree.modified,
         "serial": tree.serial,
         "rng": tree.rng.getstate(),
         "filters": [[list(k), list(v)] for k, v in tree.filters.items()],
@@ -201,8 +196,6 @@ def restore(s, saved):
     tree.rollout_mode = cp.get("rolloutMode")
     check(tree.rollout_mode is None or (tree.puct and tree.rollout_mode in ROLLOUTS), "存档模拟策略无效。")
     tree.margin_weight = margin_weight(cp.get("marginWeight", 0.0))
-    tree.sample_source = cp.get("sampleSource")
-    tree.modified = cp.get("modified", True)
     legacy = cp if "nodes" in cp else cp.get("legacy")
     if legacy:
         tree.legacy = Legacy(legacy)
@@ -249,7 +242,6 @@ def restore(s, saved):
             node.prediction = Value(*prediction)
             for edge, prior in zip(node.edges.values(), priors, strict=True):
                 edge.prior = prior
-        node.biased = record.get("biased", True)
         if record.get("proof"):
             value, link = record["proof"]
             node.certificate = node.exact = True

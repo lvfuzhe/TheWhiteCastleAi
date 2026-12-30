@@ -1,14 +1,11 @@
 """A single local analysis session shared between browser tabs."""
 
-import sqlite3
 from pathlib import Path
 from threading import Event, RLock
 from time import perf_counter
 
 from . import editor
 from .catalog import catalog
-from .collector import GOALS, collect
-from .dataset import Dataset
 from .devices import DEVICES, available
 from .history import model_files, model_version, read_history, run_directory
 from .policy import BASELINE, MODEL, Policy
@@ -37,14 +34,13 @@ def request_policy(data):
     return "heuristic" if "ownStrategy" in data or "opponentStrategy" in data else "active"
 
 
+GOALS = ("win-rate", "win-rate")
+
+
 class Workspace:
     def __init__(self, directory=DEFAULT_DIR, model=None, weight=0.0, training_dir=None, device="auto"):
         self.lock = RLock()
         self.store = Store(directory)
-        self.samples = Dataset(self.store.root / "samples.sqlite3")
-        self.pause_file = self.store.root / "collection.paused"
-        self.collecting = not self.pause_file.exists()
-        self.collection_error = None
         check(device in DEVICES, "请选择有效的推理设备。")
         self.device = device
         self.search_mode = "low"
@@ -58,7 +54,7 @@ class Workspace:
                 else MODEL.parent / "puct-local"
             )
         check(Path(training_dir).resolve() != bundled, "仓库模型目录不能用于训练。")
-        self.training = Training(Path(training_dir), self.initial_model, self.samples.path)
+        self.training = Training(Path(training_dir), self.initial_model, self.store.root)
         self.margin_weight = margin_weight(weight)
         self.archive_options = None
         self.root = generate(42, 1)
@@ -183,43 +179,10 @@ class Workspace:
             node = tree.follow(node, edge)
         elif op:
             tree.change(node, trail, op, data)
-        was_exact = node.exact
         pending = tree.solve(node, trail)
-        if node.exact and not was_exact:
-            self.capture(tree, node)
         return describe(tree, node, trail, opts, self.revision, pending)
 
-    def capture(self, tree, focus):
-        if not self.collecting:
-            return
-        try:
-            self.samples.add(collect(tree, focus))
-            self.collection_error = None
-        except (
-            ValueError,
-            KeyError,
-            IndexError,
-            TypeError,
-            AttributeError,
-            OverflowError,
-            OSError,
-            sqlite3.Error,
-        ) as exc:
-            # A locked library or invalid edited position must not interrupt the search.
-            self.collection_error = str(exc)
-
     def handle(self, path, data=None):
-        if path == "samples":
-            if data is not None:
-                with self.lock:
-                    check(type(data.get("enabled")) is bool, "请选择是否采集。")
-                    if data["enabled"]:
-                        self.pause_file.unlink(missing_ok=True)
-                    else:
-                        self.store.root.mkdir(parents=True, exist_ok=True)
-                        self.pause_file.touch()
-                    self.collecting = data["enabled"]
-            return {**self.samples.stats(), "enabled": self.collecting, "error": self.collection_error}
 
         if path == "training":
             run = self.training.run
@@ -336,12 +299,8 @@ class Workspace:
         focus, trail, _, target = job
         started = perf_counter()
         before = getattr(tree.policy, "predictions", 0)
-        last = done = 0
         try:
             for status, done in tree.run(job, opts, stop):
-                if done - last >= 2048 or (status != "running" and done > last):
-                    self.capture(tree, focus)
-                    last = done
                 if tree.puct:
                     count = tree.policy.predictions - before
                     elapsed = perf_counter() - started
@@ -359,8 +318,4 @@ class Workspace:
                 yield frame
         finally:
             stop.set()
-            try:
-                if done > last:
-                    self.capture(tree, focus)
-            finally:
-                self.release(stop)
+            self.release(stop)

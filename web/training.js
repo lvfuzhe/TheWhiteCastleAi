@@ -103,8 +103,6 @@ function render() {
   byId('training-detail').textContent = '对基线 ' + stats.wins + '/' + stats.games + ' 胜 · 对第 ' +
     opponent + ' 代 ' + row.champion.wins + '/' + row.champion.games + ' 胜 · ' +
     (row.best === row.epoch ? '本代晋级' : '保留第 ' + row.best + ' 代') +
-    (row.searchSamples == null ? '' : '。混合训练使用 ' + count(row.searchSamples) +
-      ' 个搜索局面，其中精确解 ' + count(row.exactSamples) + ' 个') +
     (stats.predictions ? '。预测 ' + count(stats.predictions) + ' 次 · 策略熵 ' + number(stats.policyEntropy) +
       ' nat · Brier 分数 ' + number(stats.brier) + '（越低越好）' : '');
 }
@@ -124,7 +122,7 @@ async function refresh() {
     const last = rows.at(-1);
     byId('training-plots').hidden = !last;
     if (!last) {
-      status.textContent = '完成第一轮训练后，将在这里显示训练损失、胜率和样本使用情况。';
+      status.textContent = '完成第一轮训练后，将在这里显示训练损失和胜率。';
       return;
     }
     status.textContent = data.directory + ' · 最新第 ' + last.epoch + ' 代 · 共 ' +

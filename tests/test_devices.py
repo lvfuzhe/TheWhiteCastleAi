@@ -118,7 +118,7 @@ class DeviceTests(unittest.TestCase):
             return Learner(net, torch.optim.AdamW(net.parameters(), lr=1e-4), "cpu")
 
         def fit(model):
-            return fit_round(model, samples, [], 8, 2, random.Random(7), lambda *a, **kw: None)
+            return fit_round(model, samples, 8, 2, random.Random(7), lambda *a, **kw: None)
 
         reference, test = learner(), learner()
         fit(reference)
@@ -181,8 +181,6 @@ class DeviceTests(unittest.TestCase):
                     "1",
                     "--updates",
                     "1",
-                    "--sample-share",
-                    "0",
                 ]
             )
             first = train(args)

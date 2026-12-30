@@ -40,36 +40,8 @@
           <button type="button" class="tab" id="positions-tab" role="tab" aria-controls="position-configurations" aria-selected="false" tabindex="-1">局面存档</button>
           <button type="button" class="tab" id="bga-tab" role="tab" aria-controls="bga-panel" aria-selected="false" tabindex="-1">BGA 导入</button>
           <button type="button" class="tab" id="training-tab" role="tab" aria-controls="training-panel" aria-selected="false" tabindex="-1">模型训练</button>
-          <button type="button" class="tab" id="samples-tab" role="tab" aria-controls="samples-panel" aria-selected="false" tabindex="-1">样本库</button>
           <button type="button" class="tab" id="roll-tab" role="tab" aria-controls="roll-editor" aria-selected="false" tabindex="-1" hidden>重置骰子</button>
         </div>
-        <section id="samples-panel" role="tabpanel" aria-labelledby="samples-tab" hidden>
-          <div class="training-heading">
-            <h2>本机搜索样本</h2>
-            <label><input type="checkbox" id="samples-enabled" disabled>自动采集</label>
-          </div>
-          <div class="sample-counts">
-            <div>可训练局面<strong id="samples-usable">—</strong></div>
-            <div>策略样本<strong id="samples-policy">—</strong></div>
-            <div>精确解<strong id="samples-exact">—</strong></div>
-            <div>待重搜<strong id="samples-pending">—</strong></div>
-          </div>
-          <p id="samples-total"></p>
-          <p>自然 PUCT 访问满 64 次后可用于策略训练。完整精确解还可训练价值网络。受干预的搜索和无法确认来源的旧盘面先进入待重搜队列。</p>
-          <div class="sample-actions">
-            <button type="button" class="button secondary" id="samples-refresh">刷新统计</button>
-            <button type="button" class="button secondary" id="samples-archives">导入本机搜索存档</button>
-          </div>
-          <h3>跨电脑手动合并</h3>
-          <p>在来源电脑导出样本包，复制到本机后选择合并。仅包含公开盘面和训练统计。重复导入同一包不会增加访问次数。</p>
-          <div class="sample-actions">
-            <a class="button secondary" href="/api/samples/export" download="castle-samples.jsonl.gz">导出样本包</a>
-            <button type="button" class="button primary" id="samples-merge">选择样本包合并</button>
-            <input type="file" id="samples-files" accept=".gz" multiple hidden>
-          </div>
-          <p id="samples-status" role="status"></p>
-          <p id="samples-error" role="alert" hidden></p>
-        </section>
         <section id="training-panel" role="tabpanel" aria-labelledby="training-tab" hidden>
           <div class="training-heading">
             <h2>自博弈训练</h2>
@@ -128,7 +100,6 @@
                 <label>批大小<input type="number" name="batchSize" min="1" max="2048" required></label>
                 <label>回放池容量<input type="number" name="capacity" min="1" max="262144" required></label>
                 <label>每轮更新次数（0 自动）<input type="number" name="updates" min="0" max="10000" required></label>
-                <label>手动样本上限 (%)<input type="number" name="samplePercent" min="0" max="99" required></label>
                 <label>每隔几轮存档（0 关闭）<input type="number" name="saveEvery" min="0" max="10000" required></label>
               </div>
             </fieldset>

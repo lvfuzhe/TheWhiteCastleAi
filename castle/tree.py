@@ -127,7 +127,6 @@ class Edge:
 class Node:
     __slots__ = (
         "best",
-        "biased",
         "certificate",
         "direct",
         "edges",
@@ -148,7 +147,6 @@ class Node:
 
     def __init__(self, state, start=None):
         self.state = state
-        self.biased = False
         self.kind = "terminal" if state.phase == FINISHED else "chance" if state.chance else "decision"
         self.edges = {}
         self.stats = Stats()
@@ -234,8 +232,6 @@ class Tree:
         self.borrowed = self.verified = self.restored = 0
         self.serial = 0
         self.legacy = None
-        self.sample_source = None
-        self.modified = False
         self.prepare(self.root)
 
     def link(self):
@@ -436,8 +432,6 @@ class Tree:
                     "至少保留一个开启的动作分支。",
                 )
                 e.closed = closed
-        # Reopening a branch cannot undo the biased statistics already backed up.
-        self.modified = True
         self.proofs.clear()
         self.cache.clear()
         if op == "placement-filter":

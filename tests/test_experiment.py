@@ -41,7 +41,6 @@ class ExperimentTests(unittest.TestCase):
         self.assertEqual(args[0].seed, args[1].seed)
         self.assertEqual(args[0].initial_model, args[1].initial_model)
         self.assertNotEqual(args[0].run, args[1].run)
-        self.assertTrue(all(a.sample_share == 0 for a in args))
         calls = arena.return_value.__enter__.return_value.run.call_args_list
         self.assertEqual([c.args[2] for c in calls], [64, 64, 0, 0, 0])
         self.assertTrue(all(len(c.args[1]) == 256 for c in calls))

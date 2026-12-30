@@ -52,7 +52,7 @@ class LanTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
         self.model = MODEL.parent / "puct" / "best.json"
-        self.training = Training(root / "run", self.model, root / "samples.sqlite3")
+        self.training = Training(root / "run", self.model, root)
         self.addCleanup(self.training.close)
         self.hub = self.training.hub = lan.Hub(self.training, "initial", 101, 2)
         self.hub.listen(("127.0.0.1", 0))
@@ -68,18 +68,19 @@ class LanTests(unittest.TestCase):
         hub.enable_training(multiprocessing.get_context("spawn").Queue(), "best", 5, 5)
         data = json.loads(hub.model)
         (self.training.run / "best.json").write_bytes(hub.model)
-        data["epoch"] = 70
+        initial_epoch = data["epoch"]
+        data["epoch"] = initial_epoch + 1
         data["weights"]["priorRemaining"] = 42
         (self.training.run / "latest.json").write_text(json.dumps(data))
         hub.saved(5)
-        self.assertEqual(hub.epoch, 69)
+        self.assertEqual(hub.epoch, initial_epoch)
         (self.training.run / "best.json").write_text(json.dumps(data))
         hub.saved(5)
-        self.assertEqual(hub.epoch, 70)
+        self.assertEqual(hub.epoch, initial_epoch + 1)
         hub.follow = "fixed"
         (self.training.run / "best.json").write_bytes(self.model.read_bytes())
         hub.saved(5)
-        self.assertEqual(hub.epoch, 70)
+        self.assertEqual(hub.epoch, initial_epoch + 1)
 
     def test_backlog_and_pinned_weights(self):
         hub = self.hub

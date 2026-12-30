@@ -44,7 +44,7 @@ export function initTraining(refreshHistory) {
   const finish = byId('job-finish'), stop = byId('job-stop');
   const progress = byId('job-progress');
   const error = byId('job-error');
-  let job, usable, changing = false, reading = false, timer;
+  let job, changing = false, reading = false, timer;
   let version = 0;
 
   function showError(message) {
@@ -96,7 +96,7 @@ export function initTraining(refreshHistory) {
         count(rounds * 4 * form.elements.evalGames.valueAsNumber) + ' 局'
       : '请填写有效的追加总局数和每轮局数';
     const offline = importing() ? ' · 导入 ' + count(Math.ceil(total / (mode.value === 'mixed' ? 2 : 1))) + ' 局' : '';
-    byId('job-budget').textContent = text + offline + (usable == null ? '' : ' · 可用手动样本 ' + count(usable) + ' 个');
+    byId('job-budget').textContent = text + offline;
   }
 
   function controls() {
@@ -170,8 +170,7 @@ export function initTraining(refreshHistory) {
       const [name, unit] = stages[p.stage];
       byId('job-phase').textContent = '第 ' + p.epoch + ' 代 · ' + name;
       byId('job-count').textContent = '第 ' + p.round + ' / ' + job.settings.epochs + ' 轮 · ' +
-        (p.stage === 'saved' ? '累计 ' + count(p.totalGames) + ' 局' : count(p.done) + ' / ' + count(p.target) + ' ' + unit) +
-        (p.searchSamples == null ? '' : ' · 混入 ' + count(p.searchSamples) + ' 个样本');
+        (p.stage === 'saved' ? '累计 ' + count(p.totalGames) + ' 局' : count(p.done) + ' / ' + count(p.target) + ' ' + unit);
       progress.max = p.target;
       progress.value = p.done;
     } else {
@@ -250,11 +249,7 @@ export function initTraining(refreshHistory) {
       const next = await request('training/status');
       if (current !== version) return;
       render(next);
-      if (full || (!panel.hidden && usable == null)) {
-        refreshHistory();
-        usable = (await request('samples')).usable;
-        budget();
-      }
+      if (full) refreshHistory();
     } catch (e) {
       if (current === version) showError('刷新失败，' + e.message);
     } finally {
