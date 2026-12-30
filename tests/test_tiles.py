@@ -9,6 +9,101 @@ from castle.state import new_game
 from castle.tree import decision_moves
 
 
+class DaimyoChoices(unittest.TestCase):
+    def setUp(self):
+        self.s = new_game(1)
+        self.s.tasks = [Effect("favor")]
+        self.s.current.courtiers[0] = 6
+
+    def choices(self):
+        return [m.id for m in decision_moves(self.s)]
+
+    def test_lantern_only_when_left_slot_is_free(self):
+        s = self.s
+        s.daimyo = 7
+        s.current.startingResource = 1
+        s.current.lanternCards = [102, 104]  # Three coins in total.
+        self.assertEqual(self.choices(), ["favor:0", "favor:1"])
+        self.assertEqual([m["id"] for m in editor.view(s, 0)["actions"]], self.choices())
+        self.assertEqual([m.id for m in actions(s)], ["favor:0", "favor:1", "favor:2"])
+        s.favors[0] = 5
+        self.assertEqual(self.choices(), ["favor:1", "favor:2"])
+        s.favors = [-1, 5, -1]
+        self.assertEqual(self.choices(), ["favor:0"])
+        s.current.lanternCards.pop()
+        self.assertEqual(self.choices(), ["favor:0", "favor:2"])
+
+    def test_well_wild_resource_and_exchangeable_seals(self):
+        s = self.s
+        s.daimyo = 3
+        s.well = [1, 2]  # Wild + food covers two food.
+        self.assertEqual(self.choices(), ["favor:0", "favor:2"])
+        s.well = [1, 3]
+        self.assertEqual(self.choices(), ["favor:0", "favor:1", "favor:2"])
+        s.daimyo = 4
+        s.current.resources[SEAL] = 5
+        self.assertEqual(self.choices(), ["favor:0", "favor:1", "favor:2"])
+
+    def test_light_rows_cover_each_favor_independently(self):
+        s = self.s
+        s.daimyo = 5
+        s.rooms = [0, 0, 0, 205, 203]  # Three wild resources or two points + well.
+        self.assertEqual(self.choices(), ["favor:0"])
+        s.rooms[3] = 0
+        self.assertEqual(self.choices(), ["favor:0", "favor:1"])
+        s.rooms[4] = 0
+        s.current.resources[PEARL] = 7
+        self.assertEqual(self.choices(), ["favor:0", "favor:1", "favor:2"])
+
+    def test_light_rows_expand_lantern_but_never_combine_rows(self):
+        s = self.s
+        s.daimyo = 8
+        s.rooms = [105, 110, 0, 210, 0]
+        s.current.startingResource = 1  # Two separate one-iron rows, two coins + lantern.
+        self.assertEqual(self.choices(), ["favor:0", "favor:1"])
+        s.current.startingResource = 5  # Iron + lantern now gives two iron.
+        self.assertEqual(self.choices(), ["favor:0", "favor:2"])
+
+    def test_light_rows_match_influence_and_seals_separately(self):
+        s = self.s
+        s.daimyo = 6
+        s.rooms = [102, 107, 0, 0, 204]
+        s.current.startingResource = 4  # One seal in the lantern.
+        self.assertEqual(self.choices(), ["favor:0", "favor:1"])
+        s.rooms[3] = 202
+        self.assertEqual(self.choices(), ["favor:0"])
+
+    def test_climb_with_seal_payment_keeps_slot_ids_and_cost(self):
+        s = self.s
+        s.daimyo = 8
+        s.rooms = [102, 0, 0, 0, 0]
+        s.current.courtiers[0] = 4
+        s.current.resources[SEAL] = 4
+        s.tasks = [Effect("courtier")]
+        moves = [m for m in decision_moves(s) if m.id.startswith("climb:0:6")]
+        self.assertEqual([m.id for m in moves], ["climb:0:6:0", "climb:0:6:2"])
+        self.assertEqual([m.units for m in moves], [(0, 0, 2, 0)] * 2)
+        s.favors = [5, 6, 7]
+        self.assertIn("climb:0:6", self.choices())
+
+    def test_climb_pays_before_shared_lantern_and_favor(self):
+        s = self.s
+        s.daimyo = 9
+        s.well = [0, 3]  # One pearl.
+        s.current.courtiers[:2] = [1, 4]
+        s.current.resources[PEARL] = 7
+        s.current.startingResource = 1  # One pearl on arrival regardless of favor.
+        s.tasks = [Effect("climb")]
+        moves = {m.id: m for m in decision_moves(s)}
+        self.assertIn("climb:0:6:1", moves)  # Paying five leaves room for both pearls.
+        self.assertNotIn("climb:1:6:1", moves)  # Paying two leaves room for just one.
+        self.assertIn("climb:1:6:2", moves)
+        self.assertIn("climb:1:6:1", [m.id for m in actions(s, simple=False)])
+        step(s, moves["climb:1:6:0"])
+        self.assertEqual(s.current.resources[PEARL], 7)
+        self.assertEqual(s.favors, [5 * s.active + 1, -1, -1])
+
+
 class TileChoices(unittest.TestCase):
     def setUp(self):
         s = self.s = new_game(1)

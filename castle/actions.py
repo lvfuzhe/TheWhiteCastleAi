@@ -17,6 +17,7 @@ from .catalog import (
     GARDEN_COST,
     GARDENS,
     IRON,
+    LIMIT,
     PEARL,
     RESOURCES,
     SEAL,
@@ -32,6 +33,7 @@ from .rewards import (
     allocation_room,
     domain,
     exchange_cost,
+    expanded,
     final_exchange,
     fits,
     gains_label,
@@ -138,8 +140,10 @@ def scroll_covers(a, b):
         return False
     gains, symbols = scroll_rewards(underlying(a))
     other, required = scroll_rewards(underlying(b))
-    if not symbols >= required:
-        return False
+    return symbols >= required and gains_cover(gains, other)
+
+
+def gains_cover(gains, other):
     if any(gains[i] < other[i] for i in range(COIN, ANY)):
         return False
     spare = gains[ANY] - other[ANY]
@@ -160,14 +164,68 @@ def preferred_tiles(rows):
     return choices.items()
 
 
+def tile_rows(s, kind):
+    for room, card_id in enumerate(s.rooms):
+        if not card_id:
+            continue
+        card = CARDS[card_id]
+        for j, e in enumerate(card.rows):
+            color = COLOR_IDS[s.roomColors[TILE_START[room] + j]]
+            if (kind == "tile-light" and j == card.dark) or kind not in (
+                "tile-any",
+                "tile-light",
+                "tile-" + color,
+            ):
+                continue
+            yield e, (room, j, card)
+
+
+def favor_choices(s, collapse_cards, climb_cost=0):
+    """Keep the left favor and any open alternatives it cannot match on this board."""
+    favors = FAVORS[s.daimyo]
+    choices = [(i, e) for i, e in enumerate(favors) if s.favors[i] < 0]
+    if not collapse_cards or s.favors[0] >= 0 or len(choices) < 2:
+        return choices
+
+    left = favors[0]
+    rows = (e for e, _ in tile_rows(s, left.kind)) if left.kind == "tile-light" else (left,)
+    options = []
+    for row in rows:
+        gains = [0] * (ANY + 1)
+        for reward in expanded(s, row):
+            if reward.kind != "gain":
+                break
+            gains[reward.arg] += reward.amount
+        else:
+            if any(gains):
+                options.append(gains)
+
+    # All climbs pay pearls and trigger a separate lantern before claiming the favor.
+    before = s.current.resources[:]
+    if climb_cost:
+        before[PEARL] = max(0, before[PEARL] - climb_cost)
+        for reward in s.current.lantern:
+            before[reward.arg] += reward.amount
+
+    def covered(e):
+        if e.kind != "gain" or e.arg == ANY:
+            return False
+        required = [0] * (ANY + 1)
+        # Excess seals can be exchanged, so their value isn't capped by storage.
+        room = max(0, LIMIT[e.arg] - before[e.arg])
+        required[e.arg] = e.amount if e.arg == SEAL else min(e.amount, room)
+        return any(gains_cover(gains, required) for gains in options)
+
+    return [(i, e) for i, e in choices if i == 0 or not covered(e)]
+
+
 def task_actions(s, simple, collapse_cards):
     p = s.current
     t = s.tasks[0]
     k, n, a, children = t
     out = []
 
-    def paid(cmd, label, asset=None, *costs):
-        units = payment(s, *costs)
+    def paid(cmd, label, asset, units):
         if units is None or (not simple and any(units)):
             return
         if any(units):
@@ -178,25 +236,10 @@ def task_actions(s, simple, collapse_cards):
         if e.kind == "pay" and underlying(e).kind in DOMAIN and s.domainBonusMask == 7:
             return
         costs = [(x.arg, x.amount) for x in (source, e) if x and x.kind == "pay"]
-        paid(cmd, prefix + describe(e), asset, *costs)
-
-    def tile_rows(kind):
-        for room, card_id in enumerate(s.rooms):
-            if not card_id:
-                continue
-            card = CARDS[card_id]
-            for j, e in enumerate(card.rows):
-                color = COLOR_IDS[s.roomColors[TILE_START[room] + j]]
-                if (kind == "tile-light" and j == card.dark) or kind not in (
-                    "tile-any",
-                    "tile-light",
-                    "tile-" + color,
-                ):
-                    continue
-                yield e, (room, j, card)
+        paid(cmd, prefix + describe(e), asset, payment(s, *costs))
 
     def tiles(source, cmd):
-        rows = tile_rows(underlying(source).kind)
+        rows = tile_rows(s, underlying(source).kind)
         if collapse_cards:
             rows = preferred_tiles(rows)
         for e, (room, j, card) in rows:
@@ -276,14 +319,14 @@ def task_actions(s, simple, collapse_cards):
                     f"garden:{i}",
                     f"花园 {i + 1} · 支付 {cost} 粮食 · {describe(GARDENS[card])}",
                     front("garden", card),
-                    (FOOD, cost),
+                    payment(s, (FOOD, cost)),
                 )
     elif k == "warrior" and -1 in p.warriors:
         for i, cost in enumerate(YARD_COST):
             label = f"训练场 {min(i, 2) + 1} · 支付 {cost} 铁"
             if i >= 2:
                 label += " · 双倍终局乘数 · " + describe(YARDS[s.yards[i]])
-            paid(f"yard:{i}", label, None, (IRON, cost))
+            paid(f"yard:{i}", label, None, payment(s, (IRON, cost)))
         if simple and len(out) == 4:
             units = out[2].units
             for i in (2, 3):
@@ -300,7 +343,7 @@ def task_actions(s, simple, collapse_cards):
         return [Action(f"yard:{a}", "训练场收益 · " + describe(YARDS[s.yards[a]]))]
     elif k in ("audience", "courtier", "climb"):
         if k != "climb" and not a & 1 and -1 in p.courtiers:
-            paid("audience", "支付 2 钱币 · 家臣进入城门", None, (COIN, 2))
+            paid("audience", "支付 2 钱币 · 家臣进入城门", None, payment(s, (COIN, 2)))
         audience = bool(out)
         represented = set()
         if k != "audience" and not a & 2:
@@ -318,6 +361,9 @@ def task_actions(s, simple, collapse_cards):
                     if levels not in (1, 2) or dest < 6 and not s.rooms[dest - 1]:
                         continue
                     cost = 2 if levels == 1 else 5
+                    units = payment(s, (PEARL, cost))
+                    if units is None:
+                        continue
                     cmd = f"climb:{i}:{dest}"
                     label = (
                         name
@@ -326,16 +372,15 @@ def task_actions(s, simple, collapse_cards):
                         + f" · 支付 {cost} 珍珠"
                     )
                     if dest == 6 and -1 in s.favors:
-                        for j, e in enumerate(FAVORS[s.daimyo]):
-                            if s.favors[j] < 0:
-                                paid(
-                                    cmd + f":{j}",
-                                    label + " · " + describe(e),
-                                    front("daimyo", s.daimyo),
-                                    (PEARL, cost),
-                                )
+                        for j, e in favor_choices(s, collapse_cards, cost):
+                            paid(
+                                cmd + f":{j}",
+                                label + " · " + describe(e),
+                                front("daimyo", s.daimyo),
+                                units,
+                            )
                     else:
-                        paid(cmd, label, None, (PEARL, cost))
+                        paid(cmd, label, None, units)
         if (
             simple
             and s.simplify
@@ -360,8 +405,7 @@ def task_actions(s, simple, collapse_cards):
     elif k == "favor":
         return [
             Action(f"favor:{i}", f"大名恩惠 {i + 1} · " + describe(e), front("daimyo", s.daimyo))
-            for i, e in enumerate(FAVORS[s.daimyo])
-            if s.favors[i] < 0
+            for i, e in favor_choices(s, collapse_cards)
         ]
     return out + [SKIP]
 
