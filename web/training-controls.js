@@ -8,7 +8,7 @@ const states = {
   stopped: '已停止', completed: '已完成', failed: '训练出错'
 };
 const stages = {
-  generate: ['生成数据包', '局'], import: ['复盘导入对局', '局'],
+  uploaded: ['已回传，等待任务', '局'], generate: ['生成数据包', '局'], import: ['复盘导入对局', '局'],
   play: ['自博弈', '局'], update: ['网络更新', '次'], baseline: ['对基线评测', '组'],
   champion: ['晋级评测', '组'], save: ['保存检查点', '次'], saved: ['已保存', '次']
 };
@@ -30,6 +30,9 @@ export function initTraining(refreshHistory) {
   const { mode, source, workers, simulations } = form.elements;
   const options = byId('job-training-options');
   const inputs = [...options.querySelectorAll('input')];
+  const { address, port, token, packetSize } = form.elements;
+  const hosting = () => mode.value === 'host';
+  const joining = () => mode.value === 'join';
   const generating = () => mode.value === 'generate';
   const importing = () => ['offline', 'mixed'].includes(mode.value);
   const limit = () => job.offlineGames * (mode.value === 'mixed' ? 2 : 1);
@@ -49,15 +52,27 @@ export function initTraining(refreshHistory) {
 
   function budget() {
     if (!job) return;
-    options.hidden = generating();
-    for (const input of inputs) input.disabled = generating();
+    const sampling = generating() || hosting() || joining();
+    options.hidden = sampling;
+    for (const input of inputs) input.disabled = sampling;
+    byId('lan-fields').hidden = address.disabled = port.disabled = !hosting() && !joining();
+    byId('lan-batch').hidden = packetSize.disabled = !hosting();
+    byId('lan-code').hidden = token.disabled = !joining();
+    for (const field of [target, simulations]) field.closest('label').hidden = field.disabled = joining();
+    workers.closest('label').hidden = workers.disabled = hosting();
     form.elements.lr.setCustomValidity(form.elements.lr.valueAsNumber <= 0 ? '学习率须大于 0' : '');
-    byId('job-model').hidden = !generating();
-    byId('job-round-size').hidden = games.disabled = generating();
+    byId('job-model').hidden = !generating() && !hosting();
+    byId('job-round-size').hidden = games.disabled = sampling;
     byId('job-import').hidden = !importing();
-    byId('job-total-label').textContent = generating() ? '生成总局数' : '本次追加总局数';
+    byId('job-total-label').textContent = hosting() ? '全网新增采样局数' : generating() ? '生成总局数' : '本次追加总局数';
     byId('job-import-info').textContent = imported + (job.active ? '' :
       '待训练 ' + count(job.offlineGames) + ' 局 · 本次最多 ' + count(limit()) + ' 局。导入对局沿用包内搜索次数，本机设置仅影响本机自博弈和评测。');
+    if (hosting() || joining()) {
+      byId('job-budget').textContent = hosting()
+        ? '填写本机局域网地址。采集机自动领取任务，回传后按种子去重。仅在可信网络使用，数据传输未加密。'
+        : '填写主机地址和配对码。自动下载模型，按主机指定的搜索次数采样并回传。仅用于可信局域网。';
+      return;
+    }
     if (generating()) {
       byId('job-budget').textContent = '每 100 局保存一包，末包保留余数。输出目录 ' + job.exports;
       return;
@@ -77,12 +92,14 @@ export function initTraining(refreshHistory) {
     const paused = job?.state === 'paused';
     const stopping = job?.state === 'stopping';
     const ending = job?.state === 'finishing';
-    fields.disabled = !job || active || changing;
-    start.hidden = Boolean(active);
+    fields.disabled = !job || active || changing || Boolean(job?.lan);
+    byId('lan-close').disabled = changing;
+    start.hidden = Boolean(active || job?.lan);
     start.disabled = fields.disabled || Boolean(job?.unavailable);
-    start.textContent = generating() ? '生成数据包' : job?.checkpoint ? '继续训练' : '开始训练';
+    start.textContent = hosting() ? '发布采样任务' : joining() ? '加入采样' : generating() ? '生成数据包' : job?.checkpoint ? '继续训练' : '开始训练';
     finish.textContent = generating() ? '本包保存后停止' : '本轮保存后停止';
-    pause.hidden = finish.hidden = stop.hidden = !active;
+    pause.hidden = finish.hidden = !active || joining();
+    stop.hidden = !active;
     pause.disabled = finish.disabled = changing || stopping || ending || job?.state === 'pausing';
     stop.disabled = changing || stopping;
     pause.textContent = paused ? '继续训练' : '暂停训练';
@@ -91,7 +108,8 @@ export function initTraining(refreshHistory) {
 
   function render(next) {
     // Polls must not overwrite a new configuration being edited after a run.
-    const reset = !job || job.id !== next.id || (next.active && !job.active);
+    const closed = job?.lan && !next.lan;
+    const reset = !job || closed || Boolean(job.lan) !== Boolean(next.lan) || job.id !== next.id || (next.active && !job.active);
     const stopped = !next.active && ['stopped', 'failed'].includes(next.state) && (reset || job.active);
     const saved = job?.active && (!next.active || (next.progress?.round ?? 0) > (job.progress?.round ?? 1));
     job = next;
@@ -101,15 +119,24 @@ export function initTraining(refreshHistory) {
     if (job.models.includes(selected)) source.value = selected;
     const p = job.progress;
     if (reset || stopped) {
-      mode.value = job.mode;
+      mode.value = job.lan ? 'host' : closed ? 'offline' : job.mode;
+      byId('lan-addresses').replaceChildren(...job.addresses.map(ip => new Option(ip, ip)));
+      if (job.lan) {
+        address.value = job.lan.address;
+        port.value = job.lan.port;
+        packetSize.value = job.lan.batch;
+        source.value = job.lan.model;
+      }
+      if (job.active) token.value = '';
       workers.value = job.settings.workers;
-      simulations.value = job.settings.simulations;
+      simulations.value = job.lan?.simulations ?? job.settings.simulations;
       if (!generating()) games.value = job.settings.games;
       else if (!games.value) games.value = 500;
       for (const input of inputs) input.value = job.settings[input.name];
       const savedRounds = stopped && p ? p.round - (p.stage === 'saved' ? 0 : 1) : 0;
       const remaining = job.settings.targetGames - savedRounds * job.settings.games;
-      target.value = remaining > 0 ? remaining : job.settings.targetGames;
+      target.value = job.lan?.target ?? (closed ? Math.min(limit() || 1, 1000000)
+        : remaining > 0 ? remaining : job.settings.targetGames);
       budget();
     }
     const hardware = job.devices.map(name => name.toUpperCase()).join(' / ') || '未检测到 PyTorch';
@@ -118,7 +145,7 @@ export function initTraining(refreshHistory) {
     const warning = byId('job-device-warning');
     warning.textContent = [p?.deviceWarning, p?.inferenceWarning].filter(Boolean).join(' ');
     warning.hidden = !warning.textContent;
-    byId('training-tab').dataset.active = String(job.active);
+    byId('training-tab').dataset.active = String(job.active || Boolean(job.lan));
     byId('job-state').textContent = job.mode === 'generate' && job.state === 'running' ? '生成中' : states[job.state];
     byId('job-state').dataset.state = job.state;
     byId('job-source').textContent = '目录 · ' + job.directory;
@@ -154,6 +181,24 @@ export function initTraining(refreshHistory) {
     if (job.mode === 'generate' && (job.active || job.state === 'completed')) {
       byId('job-hint').textContent = '仅生成对局，已完成的包可复制到训练电脑。目录 ' + job.exports;
     }
+    byId('lan-status').hidden = !job.lan;
+    byId('lan-pair').value = job.lan?.token ?? '';
+    if (job.lan) {
+      const lan = job.lan;
+      byId('lan-endpoint').textContent = lan.address + ':' + lan.port + ' · 第 ' + lan.epoch + ' 代';
+      byId('lan-summary').textContent = '采样中 ' + lan.workers + ' 台 · 已分配未回传 ' + count(lan.assigned) +
+        ' 局 · 待训练共 ' + count(job.offlineGames) + ' 局';
+      byId('job-state').textContent = lan.done === lan.target ? '采样完成' : '分发中';
+      byId('job-phase').textContent = '局域网采样';
+      byId('job-count').textContent = count(lan.done) + ' / ' + count(lan.target) + ' 局已合并';
+      byId('job-hint').textContent = '结束采样后可手动启动训练。已合并的对局会保留。';
+      progress.max = lan.target;
+      progress.value = lan.done;
+    } else if (job.mode === 'join' && (job.active || job.state === 'completed')) {
+      byId('job-state').textContent = job.active ? '采集中' : '采集完成';
+      byId('job-count').textContent = p ? '本机累计 ' + count(p.totalGames) + ' 局' : '正在连接主机…';
+      byId('job-hint').textContent = '每包自动回传，副本保存在 ' + job.exports;
+    }
     budget();
     showError(job.error || job.unavailable);
     controls();
@@ -168,7 +213,7 @@ export function initTraining(refreshHistory) {
     timer = setTimeout(() => {
       if (!document.hidden && (!panel.hidden || job?.active)) refresh(!job?.active);
       else schedule();
-    }, job?.active ? 1000 : 10000);
+    }, job?.active || job?.lan ? 1500 : 10000);
   }
 
   async function refresh(full = true) {
@@ -210,6 +255,8 @@ export function initTraining(refreshHistory) {
 
   form.addEventListener('input', budget);
   mode.addEventListener('change', () => {
+    if (hosting()) address.value = job.addresses[0] ?? '';
+    if (joining()) address.value = '';
     if (generating()) target.value = 100;
     else if (importing()) target.value = Math.min(limit() || 1, 1000000);
     else target.value = 15000;
@@ -245,9 +292,26 @@ export function initTraining(refreshHistory) {
       controls();
     }
   });
+  byId('lan-pair').addEventListener('click', event => event.target.select());
+  byId('lan-close').addEventListener('click', () => {
+    if (job.lan.done === job.lan.target || confirm('结束后未回传的任务将失效，已合并的对局会保留。确定结束？')) {
+      send('lan/close', {});
+    }
+  });
   form.addEventListener('submit', event => {
     event.preventDefault();
     if (!job || job.active || start.disabled) return;
+    const network = { address: address.value.trim(), port: port.valueAsNumber };
+    if (hosting()) {
+      send('lan/open', { ...network, batch: packetSize.valueAsNumber, model: source.value, targetGames: target.valueAsNumber,
+        simulations: simulations.valueAsNumber });
+      return;
+    }
+    if (joining()) {
+      send('start', { ...network, mode: 'join', token: token.value, resume: job.checkpoint,
+        settings: { workers: workers.valueAsNumber } });
+      return;
+    }
     send('start', { mode: mode.value, model: source.value, resume: job.checkpoint, settings: {
       games: generating() ? 100 : games.valueAsNumber, targetGames: target.valueAsNumber,
       ...Object.fromEntries(inputs.filter(input => input.validity.valid && input.value).map(input => [input.name, input.valueAsNumber])),

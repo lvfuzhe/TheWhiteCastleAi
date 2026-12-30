@@ -210,6 +210,7 @@ def generate(model, output, games, workers, simulations, progress=None, check_st
             tmp.replace(path)
             print(path, flush=True)
             notify("saved")
+    return path
 
 
 def main():

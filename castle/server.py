@@ -47,6 +47,8 @@ POST = {
     "experiment/start",
     "experiment/pause",
     "training/import",
+    "training/lan/open",
+    "training/lan/close",
     "training/start",
     "training/pause",
     "training/resume",
@@ -207,7 +209,9 @@ class Handler(BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(size)) if size else {}
             if not isinstance(data, dict):
                 raise ValueError("请求应为 JSON 对象。")
-        if op == "experiment":
+        if op.startswith("training/lan/"):
+            self.respond(ws.training.network(op.split("/")[-1], data))
+        elif op == "experiment":
             self.respond(experiment.status())
         elif op.startswith("experiment/"):
             self.respond(experiment.control(op.split("/")[1]))

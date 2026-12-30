@@ -9,6 +9,7 @@ import traceback
 from functools import partial
 from uuid import uuid4
 
+from . import lan
 from .devices import DEVICES, available
 from .history import model_version, read_history
 from .offline import generate, import_package, pending
@@ -79,7 +80,9 @@ def worker(argv, connection, command):
 
         torch.set_num_threads(1)
         check_stop(command)
-        if isinstance(argv, dict):
+        if isinstance(argv, dict) and "remote" in argv:
+            lan.collect(**argv, progress=progress, check_stop=partial(check_stop, command))
+        elif isinstance(argv, dict):
             generate(**argv, progress=progress, check_stop=partial(check_stop, command))
         else:
             train(parse_args(argv), progress, partial(check_stop, command))
@@ -101,6 +104,8 @@ class Training:
         self.imports = samples.parent / "imports" / run.name
         self.exports = samples.parent / "exports"
         self.mode = "local"
+        self.hub = None
+        self.addresses = lan.addresses()
         self.lock = threading.RLock()
         self.state = "idle"
         self.job_id = None
@@ -126,9 +131,28 @@ class Training:
         used = {int(n) for row in rows for n in row.get("importedIds", [])}
         return sum(1 for _ in pending(self.imports, used))
 
-    def upload(self, path):
+    def network(self, action, data):
         with self.lock:
-            check(not self.closing and self.monitor is None, "任务运行时请勿导入。")
+            if action == "close":
+                if self.hub:
+                    self.hub.close()
+                    self.hub = None
+                return self.status()
+            check(not self.closing and not self.monitor and not self.hub, "请先结束当前任务。")
+            model = self.sources().get(data.get("model"))
+            check(model is not None, "请选择分发模型。")
+            validate({"targetGames": data["targetGames"], "simulations": data["simulations"]})
+            address = lan.endpoint(data["address"], data["port"])
+            hub = lan.Hub(
+                self, data["model"], data["targetGames"], data["simulations"], data.get("batch", 100)
+            )
+            hub.listen(address)
+            self.hub = hub
+            return self.status()
+
+    def upload(self, path, hub=None):
+        with self.lock:
+            check(self.hub is hub and not self.closing and self.monitor is None, "任务运行时请勿导入。")
             rows = read_history(self.run)
             before = self.available_games(rows)
             initial = None if (self.run / "checkpoint.pt").is_file() else self.initial
@@ -152,6 +176,8 @@ class Training:
             last = rows[-1] if rows else {}
             return {
                 "mode": self.mode,
+                "lan": self.hub.status() if self.hub else None,
+                "addresses": self.addresses,
                 "offlineGames": self.available_games(rows) if self.monitor is None else None,
                 "models": list(self.sources()),
                 "exports": str(self.exports),
@@ -173,6 +199,7 @@ class Training:
     def start(self, data):
         with self.lock:
             check(not self.closing and self.monitor is None, "已有训练任务正在运行。")
+            check(not self.hub, "请先结束局域网采样，再开始合并训练。")
             current = self.status()
             check(not current["unavailable"], current["unavailable"])
             check(data.get("resume") is current["checkpoint"], "检查点已变化，请刷新后重试。")
@@ -191,8 +218,11 @@ class Training:
                 if key != "epochs" and value is not None:
                     argv.extend([PARAMETERS[key][0], str(value / 100 if key == "samplePercent" else value)])
             mode = data.get("mode", "local")
-            check(mode in ("generate", "local", "offline", "mixed"), "未知训练模式。")
-            if mode == "generate":
+            check(mode in ("generate", "local", "offline", "mixed", "join"), "未知训练模式。")
+            if mode == "join":
+                remote = lan.connection(data["address"], data["port"], data["token"])
+                argv = {"remote": remote, "workers": settings["workers"], "output": self.exports}
+            elif mode == "generate":
                 model = self.sources().get(data.get("model", "initial"))
                 check(model is not None, "请选择可用模型。")
                 settings["games"] = 100
@@ -273,6 +303,9 @@ class Training:
     def close(self):
         with self.lock:
             self.closing = True
+            if self.hub:
+                self.hub.close()
+                self.hub = None
             monitor = self.monitor
             if monitor:
                 self.command.value = STOP

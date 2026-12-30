@@ -336,7 +336,10 @@ fieldset { border: 0; margin: 0; padding: 0; min-inline-size: 0; }
 #job-progress::-webkit-progress-bar { background: #535947; }
 #job-progress::-webkit-progress-value { background: var(--gold); }
 #job-progress::-moz-progress-bar { background: var(--gold); }
-#job-settings > * + *, #job-training-options > * + * { margin-top: 8px; }
+#lan-status { margin: 12px 0; padding: 12px; background: #edf1e6; border: 1px solid #bdcdb7; border-radius: 6px; }
+#lan-status label { display: block; margin-top: 8px; }
+#lan-pair { width: 100%; font: 13px monospace; user-select: all; }
+#lan-fields > label + label, #lan-fields datalist + label, #job-settings > * + *, #job-training-options > * + * { margin-top: 8px; }
 #job-settings [hidden] { display: none; }
 #job-import-info, #job-budget, #job-hint { overflow-wrap: anywhere; }
 #job-settings label { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 12px; }

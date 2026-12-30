@@ -1,0 +1,279 @@
+"""Opt-in, authenticated sample exchange for trusted private networks."""
+
+import hashlib
+import hmac
+import ipaddress
+import json
+import secrets
+import socket
+import tempfile
+import threading
+import time
+from http.client import HTTPConnection, HTTPException
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from .history import weight_id
+from .offline import LIMIT, generate, read_package, verify_source
+from .state import check
+
+LEASE_SECONDS = 600
+NETWORKS = tuple(
+    ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8")
+)
+
+
+def endpoint(address, port):
+    ip = ipaddress.IPv4Address(address)
+    check(any(ip in net for net in NETWORKS), "请填写局域网 IPv4 地址。")
+    check(type(port) is int and 1024 <= port <= 65535, "采样端口须为 1024–65535。")
+    return str(ip), port
+
+
+def addresses():
+    try:
+        return sorted(
+            {
+                ip
+                for ip in socket.gethostbyname_ex(socket.gethostname())[2]
+                if any(ipaddress.IPv4Address(ip) in net for net in NETWORKS[:-1])
+            }
+        )
+    except OSError:
+        return []
+
+
+def signature(key, nonce, route, body):
+    return hmac.new(key, f"{nonce}\n{route}\n".encode() + body, hashlib.sha256).hexdigest()
+
+
+class Exchange(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        hub = self.server.hub
+        self.connection.settimeout(30)
+        try:
+            size = int(self.headers.get("Content-Length", -1))
+            if not 0 <= size <= LIMIT or self.path not in ("/claim", "/model", "/renew", "/submit"):
+                return self.send_error(400)
+            nonce = self.headers.get("X-Nonce", "")
+            auth = self.headers.get("X-Signature", "")
+            body = self.rfile.read(size)
+            if len(body) != size or not hmac.compare_digest(
+                auth, signature(hub.key, nonce, self.path, body)
+            ):
+                return self.send_error(403)
+            with hub.training.lock:
+                hub.authenticate(nonce)
+                result = hub.handle(self.path, body)
+            payload = result if isinstance(result, bytes) else json.dumps(result).encode()
+            status = 200
+        except ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError:
+            payload = json.dumps({"error": "任务已过期或数据包与本批采样不匹配，请检查主机状态。"}).encode()
+            status = 400
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("X-Signature", signature(hub.key, nonce, str(status), payload))
+        self.end_headers()
+        self.wfile.write(payload)
+
+
+class Hub:
+    """All state transitions run under the owning Training lock."""
+
+    def __init__(self, training, source, target, simulations, batch=100):
+        check(type(batch) is int and 1 <= batch <= 100, "每包须为 1–100 局。")
+        self.batch = batch
+        self.source = source
+        model = training.sources()[source]
+        self.training = training
+        self.model = model.read_bytes()
+        data = json.loads(self.model)
+        check(data["version"] == 2, "请选择神经网络模型。")
+        self.identity = weight_id(data).hex()
+        self.epoch = data["epoch"]
+        initial = None if (training.run / "checkpoint.pt").exists() else training.initial
+        verify_source(
+            {
+                "model": self.identity,
+                "epoch": self.epoch,
+                "alpha": data["weights"].get("priorRemaining", 10000) / 10000,
+            },
+            training.run,
+            initial,
+        )
+        self.key = secrets.token_bytes(16)
+        self.target = target
+        self.simulations = simulations
+        self.done = 0
+        self.leases = {}
+        self.receipts = {}
+        self.nonces = {}
+        self.server = None
+
+    def listen(self, address):
+        try:
+            self.server = ThreadingHTTPServer(address, Exchange)
+        except OSError as exc:
+            raise ValueError("无法监听采样端口，请检查本机地址和端口占用。") from exc
+        self.server.hub = self
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        server, self.server = self.server, None
+        if server:
+            server.shutdown()
+            server.server_close()
+
+    def authenticate(self, nonce):
+        now = time.time()
+        check(self.server and abs(int(nonce.split(".")[0]) - now) < 120, "请求过期")
+        self.nonces = {k: v for k, v in self.nonces.items() if v > now}
+        check(nonce not in self.nonces, "重复请求")
+        self.nonces[nonce] = now + 240
+
+    def expire(self):
+        now = time.monotonic()
+        self.leases = {k: v for k, v in self.leases.items() if v["until"] > now}
+
+    def status(self):
+        self.expire()
+        address, port = self.server.server_address
+        return {
+            "model": self.source,
+            "batch": self.batch,
+            "address": address,
+            "port": port,
+            "token": self.key.hex(),
+            "epoch": self.epoch,
+            "target": self.target,
+            "done": self.done,
+            "simulations": self.simulations,
+            "workers": len(self.leases),
+            "assigned": sum(v["size"] for v in self.leases.values()),
+        }
+
+    def handle(self, route, body):
+        self.expire()
+        if route == "/model":
+            return self.model
+        if route == "/submit":
+            ticket = body[:32].decode("ascii")
+            raw = body[32:]
+            digest = hashlib.sha256(raw).digest()
+            if ticket in self.receipts:
+                check(self.receipts[ticket] == digest, "重复提交不一致")
+                return {"done": self.done, "complete": self.done == self.target}
+            lease = self.leases[ticket]
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "games.gz"
+                path.write_bytes(raw)
+                package = read_package(path)
+                check(
+                    package["model"] == self.identity
+                    and package["epoch"] == self.epoch
+                    and package["simulations"] == self.simulations
+                    and len(package["games"]) == lease["size"],
+                    "采样参数不匹配",
+                )
+                added = self.training.upload(path, hub=self)["added"]
+            self.done += added
+            self.receipts[ticket] = digest
+            del self.leases[ticket]
+            return {"done": self.done, "complete": self.done == self.target}
+        client = body.decode("ascii")
+        check(len(client) == 32, "无效任务编号")
+        if route == "/renew":
+            self.leases[client]["until"] = time.monotonic() + LEASE_SECONDS
+            return {}
+        for ticket, lease in self.leases.items():
+            if lease["client"] == client:
+                return {"ticket": ticket, "games": lease["size"], "simulations": self.simulations}
+        left = self.target - self.done - sum(v["size"] for v in self.leases.values())
+        if left == 0:
+            return {"complete": self.done == self.target}
+        ticket = secrets.token_hex(16)
+        size = min(left, self.batch)
+        self.leases[ticket] = {"client": client, "size": size, "until": time.monotonic() + LEASE_SECONDS}
+        return {"ticket": ticket, "games": size, "simulations": self.simulations}
+
+
+def connection(address, port, token):
+    address, port = endpoint(address, port)
+    check(
+        isinstance(token, str) and len(token) == 32 and len(bytes.fromhex(token)) == 16,
+        "请填写主机显示的 32 位配对码。",
+    )
+    return {"address": address, "port": port, "token": token}
+
+
+def request(address, port, token, route, body=b""):
+    key = bytes.fromhex(token)
+    nonce = f"{int(time.time())}.{secrets.token_hex(16)}"
+    conn = HTTPConnection(address, port, timeout=60)
+    try:
+        conn.request(
+            "POST", route, body, {"X-Nonce": nonce, "X-Signature": signature(key, nonce, route, body)}
+        )
+        response = conn.getresponse()
+        check(response.status != 403, "配对码错误或主机已重新发布任务。")
+        raw = response.read(LIMIT + 1)
+        check(
+            len(raw) <= LIMIT
+            and hmac.compare_digest(
+                response.getheader("X-Signature", ""), signature(key, nonce, str(response.status), raw)
+            ),
+            "主机响应校验失败。",
+        )
+        if response.status != 200:
+            raise ValueError(json.loads(raw)["error"])
+        return raw if route == "/model" else json.loads(raw)
+    finally:
+        conn.close()
+
+
+def collect(remote, workers, output, progress, check_stop):
+    client = secrets.token_hex(16).encode()
+
+    def call(route, body=b""):
+        for attempt in range(4):
+            check_stop()
+            try:
+                return request(**remote, route=route, body=body)
+            except (HTTPException, OSError) as exc:
+                if attempt == 3:
+                    raise ValueError("连接主机失败，请检查地址、端口和防火墙。") from exc
+                time.sleep(2)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        model = Path(tmp) / "model.json"
+        model.write_bytes(call("/model"))
+        epoch = json.loads(model.read_bytes())["epoch"]
+        count = 0
+        while True:
+            task = call("/claim", client)
+            if task.get("complete"):
+                return
+            if "ticket" not in task:
+                for _ in range(5):
+                    check_stop()
+                    time.sleep(1)
+                continue
+            ticket = task["ticket"].encode()
+            renewed = time.monotonic()
+
+            def report(ticket=ticket, count=count, **frame):
+                nonlocal renewed
+                if time.monotonic() - renewed > 30:
+                    call("/renew", ticket)
+                    renewed = time.monotonic()
+                progress(**dict(frame, stage="generate", totalGames=count + frame["done"]))
+
+            path = generate(model, output, task["games"], workers, task["simulations"], report, check_stop)
+            receipt = call("/submit", ticket + path.read_bytes())
+            count += task["games"]
+            progress(stage="uploaded", epoch=epoch, round=1, done=count, totalGames=count, target=count)
+            if receipt["complete"]:
+                return

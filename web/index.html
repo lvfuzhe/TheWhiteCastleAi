@@ -89,10 +89,19 @@
             <fieldset id="job-settings" disabled>
               <label>任务<select name="mode">
                 <option value="local">本机自博弈训练</option>
+                <option value="host">局域网 · 主机分发采样</option>
+                <option value="join">局域网 · 加入采样</option>
                 <option value="generate">生成自博弈数据包</option>
                 <option value="offline">仅用导入对局训练</option>
                 <option value="mixed">导入与本机各半</option>
               </select></label>
+              <div id="lan-fields" hidden>
+                <label>主机 IPv4<input name="address" list="lan-addresses" placeholder="192.168.1.10" required disabled></label>
+                <datalist id="lan-addresses"></datalist>
+                <label>采样端口<input name="port" type="number" min="1024" max="65535" value="5078" required disabled></label>
+                <label id="lan-batch">每包局数<input name="packetSize" type="number" min="1" max="100" value="100" required disabled></label>
+                <label id="lan-code">配对码<input name="token" autocomplete="off" spellcheck="false" pattern="[0-9a-fA-F]{32}" required disabled></label>
+              </div>
               <label id="job-model" hidden>生成模型<select name="source"></select></label>
               <div id="job-import" hidden>
                 <button class="button secondary" id="job-upload" type="button">批量导入自博弈包</button>
@@ -113,6 +122,12 @@
                 <label>每隔几轮存档（0 关闭）<input type="number" name="saveEvery" min="0" max="10000" required></label>
               </div>
             </fieldset>
+            <div id="lan-status" hidden>
+              <strong id="lan-endpoint"></strong>
+              <label>本批配对码<input id="lan-pair" readonly autocomplete="off"></label>
+              <p id="lan-summary" role="status"></p>
+              <button class="button secondary" id="lan-close" type="button">结束采样并查看待训练对局</button>
+            </div>
             <p id="job-budget"></p>
             <div class="job-actions">
               <button class="button" id="job-start" type="submit" disabled>开始训练</button>
