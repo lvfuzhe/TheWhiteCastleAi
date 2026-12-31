@@ -137,6 +137,77 @@ class LanTests(unittest.TestCase):
         self.assertEqual(self.training.progress["round"], 2)
         self.assertFalse(self.training.run.exists())
 
+    @unittest.skipUnless(importlib.util.find_spec("torch"), "requires torch")
+    def test_live_course(self):
+        self.hub.close()
+        self.training.hub = None
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        data = {
+            "address": "127.0.0.1",
+            "port": port,
+            "model": "initial",
+            "simulations": 2,
+            "targetGames": 2,
+            "live": True,
+            "resume": False,
+            "settings": {"games": 1, "boardSeed": 42, "boardLimit": 1, "workers": 1, "evalGames": 1},
+        }
+        status = self.training.network("open", data)
+        monitor = self.training.monitor
+        remote = lan.connection(data["address"], port, status["lan"]["token"])
+        lan.collect(remote, 1, self.training.exports, lambda **p: None, lambda: None)
+        monitor.join(120)
+        self.assertEqual(self.training.state, "completed", self.training.error)
+        rows = lan.read_history(self.training.run)
+        self.assertEqual([r["course"]["board"] for r in rows], [42, 43])
+        self.assertEqual([r["course"]["focused"] for r in rows], [1, 1])
+        packages = sorted(
+            (lan.read_package(p) for p in self.training.imports.glob("*.gz")),
+            key=lambda p: p["courseEpoch"],
+        )
+        self.assertEqual([p["games"][0]["board"] for p in packages], [42, 43])
+        self.assertEqual(packages[1]["epoch"], 1)
+        self.assertEqual(self.training.hub.trained, 2)
+        self.training.network("close", {})
+        data.update(resume=True, targetGames=1, model="latest")
+        status = self.training.network("open", data)
+        monitor = self.training.monitor
+        remote = lan.connection(data["address"], port, status["lan"]["token"])
+        lan.collect(remote, 1, self.training.exports, lambda **p: None, lambda: None)
+        monitor.join(120)
+        self.assertEqual(self.training.state, "completed", self.training.error)
+        self.assertEqual(lan.read_history(self.training.run)[-1]["course"]["board"], 44)
+
+    def test_course_expiration(self):
+        self.hub.course_mode = True
+        self.assertEqual(self.call("/claim", b"a" * 32), {"complete": False})
+        self.hub.publish([42, 12, 0], {"board": 42}, 7)
+        self.hub.batch = 2
+        first = self.call("/claim", b"a" * 32)
+        other = self.call("/claim", b"b" * 32)
+        self.assertEqual([b for b, _ in first["schedule"] + other["schedule"]], [42, 12, 0])
+        self.assertEqual(len({s for _, s in first["schedule"] + other["schedule"]}), 3)
+        self.hub.leases[first["ticket"]]["until"] = 0
+        retry = self.call("/claim", b"c" * 32)
+        self.assertEqual(first["schedule"], retry["schedule"])
+        package = {
+            "format": lan.COURSE_FORMAT,
+            "model": retry["identity"],
+            "epoch": retry["epoch"],
+            "alpha": 0,
+            "courseEpoch": 7,
+            "simulations": 2,
+            "games": [{"board": 99, "seed": seed} for _, seed in retry["schedule"]],
+        }
+        with self.assertRaisesRegex(ValueError, "盘面不匹配"):
+            self.hub.handle(
+                "/submit", retry["ticket"].encode() + gzip.compress(json.dumps(package).encode())
+            )
+        self.assertEqual(self.hub.done, 0)
+        self.assertEqual(self.call("/claim", b"d" * 32), {"complete": False})
+
     def test_claims_and_expiration(self):
         with self.assertRaises(ValueError):
             lan.endpoint("0.0.0.0", 5078)

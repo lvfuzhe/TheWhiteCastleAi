@@ -168,7 +168,8 @@ def _run(job, players, check_stop):
     if mode == "generate":
         steps = []
         result = duel(seed, (policy, policy), simulations, [], check_stop=check_stop, record=steps)
-        return {"seed": seed, "steps": steps, "result": list(result)}
+        opening = {"board": seed[0], "seed": seed[1]} if isinstance(seed, tuple) else {"seed": seed}
+        return {**opening, "steps": steps, "result": list(result)}
     if mode == "play":
         return self_play(policy, seed, simulations, check_stop)
     return pair(

@@ -17,6 +17,7 @@ from .state import FINISHED, check, new_game, outcome
 from .tree import decision_moves
 
 FORMAT = "castle-games-1"
+COURSE_FORMAT = "castle-games-2"
 LIMIT = 16 * 1024 * 1024
 
 
@@ -29,7 +30,7 @@ def replay(game, simulations, training=False):
 
     seed = game["seed"]
     check(type(seed) is int and 0 < seed < 2**63, "对局编号无效。")
-    s = new_game(seed)
+    s = new_game(game.get("board", seed))
     rolls, cards = random.Random(f"rolls:{seed}"), random.Random(f"cards:{seed}")
     steps = game["steps"]
     check(isinstance(steps, list) and 0 < len(steps) <= 1024, "对局长度无效。")
@@ -70,14 +71,19 @@ def read_package(path):
             raw = stream.read(LIMIT + 1)
         check(len(raw) <= LIMIT, "数据包解压后超过 16 MB。")
         package = json.loads(raw)
-        check(package["format"] == FORMAT, "自博弈包版本不兼容。")
+        check(package["format"] in (FORMAT, COURSE_FORMAT), "自博弈包版本不兼容。")
         games, sims = package["games"], package["simulations"]
         check(isinstance(games, list) and 1 <= len(games) <= 100, "每包须有 1–100 局。")
         check(type(sims) is int and 1 <= sims <= 4096, "搜索次数无效。")
         check(type(package["epoch"]) is int and 0 <= package["epoch"] < 10**9, "模型代数无效。")
         check(isinstance(package["model"], str) and len(package["model"]) == 64, "模型标识无效。")
         check(type(package["alpha"]) in (int, float) and 0 <= package["alpha"] <= 1, "启发式系数无效。")
+        course = package["format"] == COURSE_FORMAT
+        if course:
+            check(type(package["courseEpoch"]) is int and package["courseEpoch"] > 0, "课程轮次无效。")
         for game in games:
+            if "board" in game:
+                check(course and type(game["board"]) is int and 0 < game["board"] < 2**30, "盘面种子无效。")
             check(type(game["seed"]) is int and 0 < game["seed"] < 2**63, "对局编号无效。")
         return package
     except (OSError, EOFError, zlib.error, TypeError, KeyError, IndexError, RecursionError) as exc:
@@ -161,7 +167,17 @@ def offline_examples(entries, run, initial):
         yield seed, replay(game, package["simulations"], True)
 
 
-def generate(model, output, games, workers, simulations, progress=None, check_stop=None):
+def generate(
+    model,
+    output,
+    games,
+    workers,
+    simulations,
+    progress=None,
+    check_stop=None,
+    schedule=None,
+    course_epoch=None,
+):
     import torch
 
     from .arena import Arena
@@ -169,6 +185,8 @@ def generate(model, output, games, workers, simulations, progress=None, check_st
     from .policy import Policy
 
     check(1 <= games <= 1000000 and 1 <= workers <= 32 and 1 <= simulations <= 4096, "生成参数无效。")
+    if schedule is not None:
+        check(len(schedule) == games <= 100 and course_epoch, "课程任务无效。")
     torch.set_num_threads(1)
     policy = Policy.load(model)
     check(hasattr(policy, "net"), "请选择神经网络模型。")
@@ -177,7 +195,10 @@ def generate(model, output, games, workers, simulations, progress=None, check_st
     with Arena(policy, None, workers, check_stop, "auto") as arena:
         for start in range(0, games, 100):
             size = min(100, games - start)
-            seeds = [secrets.randbelow(2**63 - 1) + 1 for _ in range(size)]
+            if schedule is None:
+                seeds = [secrets.randbelow(2**63 - 1) + 1 for _ in range(size)]
+            else:
+                seeds = [(board, seed) if board else seed for board, seed in schedule]
             rows = []
 
             def notify(stage, start=start, rows=rows, size=size):
@@ -204,6 +225,8 @@ def generate(model, output, games, workers, simulations, progress=None, check_st
                 "simulations": simulations,
                 "games": rows,
             }
+            if schedule is not None:
+                package.update(format=COURSE_FORMAT, courseEpoch=course_epoch)
             path = output / f"selfplay-gen{epoch:03d}-{uuid4().hex}.json.gz"
             tmp = path.with_suffix(".part")
             tmp.write_bytes(gzip.compress(json.dumps(package, separators=(",", ":")).encode()))

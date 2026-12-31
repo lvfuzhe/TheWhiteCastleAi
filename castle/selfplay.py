@@ -239,7 +239,7 @@ def _train(args, progress, check_stop):
         saved_course = None
     frozen = reference = None
     if course:
-        check(not folder and inbox is None, "专项训练仅支持本地自博弈。")
+        check(not folder, "专项训练不支持离线导入。")
         if args.board_limit is not None:
             course.limit = args.board_limit
         if args.board_count is not None and args.board_count != course.count:
@@ -321,10 +321,28 @@ def _train(args, progress, check_stop):
             decisions = 0
             imported = []
             if inbox is not None:
+                if course:
+                    plan = course.schedule(range(games), epoch)
+                    boards = [j[0] if isinstance(j, tuple) else 0 for j in plan]
+                    notify(
+                        "waiting",
+                        0,
+                        games,
+                        boards=boards,
+                        course={
+                            "board": course.board,
+                            "index": course.index,
+                            "games": course.games,
+                            "streak": course.streak,
+                            "mastered": len(course.mastered),
+                            "count": course.count,
+                            "limit": course.limit,
+                        },
+                    )
                 entries = live_round(inbox, buffer, games, used, notify)
                 stream = offline_examples(entries, args.run, initial)
                 multiplier = 1
-            if folder:
+            if folder or inbox is not None:
                 # Allocate alternate games globally, even across odd-sized rounds.
                 offset = (epoch - start_epoch) * args.games
                 count = (offset + games + multiplier - 1) // multiplier - (
@@ -337,12 +355,12 @@ def _train(args, progress, check_stop):
                     replay.extend(game)
                     notify("import", len(imported), count)
             seeds = [rng.randrange(1, 2**30) for _ in range(games - len(imported))]
-            if course:
-                seeds = course.schedule(seeds, epoch)
+            if course and inbox is None:
+                seeds = plan = course.schedule(seeds, epoch)
             for game in arena.run("play", seeds, args.simulations, notify if progress and seeds else None):
                 decisions += len(game)
                 replay.extend(game)
-            if folder:
+            if folder or inbox is not None:
                 check(decisions <= args.capacity, "本轮决策数超过回放池容量，请减少每轮局数或增大容量。")
                 used.update(imported)
             net.train()
@@ -364,7 +382,7 @@ def _train(args, progress, check_stop):
                     summarize(list(arena.run(mode, cases, args.simulations, notify if progress else None)))
                     for mode in ("baseline", "frozen")
                 ]
-                stats["course"] = course.finish(seeds, *results)
+                stats["course"] = course.finish(plan, *results)
                 if stats["course"]["status"] in ("mastered", "limit"):
                     frozen.load_state_dict(net.state_dict())
                     arena.sync()
@@ -440,6 +458,7 @@ def _train(args, progress, check_stop):
                 1,
                 totalGames=total,
                 roundGames=games,
+                courseResult=stats.get("course"),
                 loss=report["loss"],
                 best=best_epoch,
             )
@@ -500,7 +519,7 @@ def parse_args(argv=None):
     ):
         parser.error("盘面参数超出范围。")
     if args.board_seed and args.import_dir:
-        parser.error("专项训练仅支持本地自博弈。")
+        parser.error("专项训练不支持离线导入。")
     if args.mix_local and not args.import_dir:
         parser.error("--mix-local 需要 --import-dir。")
     if args.import_dir and (args.evaluate or args.epochs != 1 or not (args.resume or args.initial_model)):

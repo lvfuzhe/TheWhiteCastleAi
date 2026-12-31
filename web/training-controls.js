@@ -56,13 +56,18 @@ export function initTraining(refreshHistory) {
     if (!job) return;
     const sampling = generating() || (hosting() && !live()) || joining();
     byId('lan-training').hidden = !hosting();
-    byId('lan-follow').hidden = byId('lan-backlog').hidden = backlog.disabled = !live();
+    byId('lan-follow').hidden = !live();
     backlog.min = Math.min(target.valueAsNumber, games.valueAsNumber) || 1;
     options.hidden = sampling;
     for (const input of inputs) input.disabled = sampling;
     const { boardSeed, boardCount, boardLimit } = form.elements;
-    const course = mode.value === 'local' && boardSeed.valueAsNumber > 0;
-    boardSeed.closest('label').hidden = boardSeed.disabled = mode.value !== 'local';
+    const supportsCourse = live() || mode.value === 'local';
+    const course = supportsCourse && boardSeed.valueAsNumber > 0;
+    const distributed = live() && course;
+    byId('lan-backlog').hidden = backlog.disabled = !live() || distributed;
+    packetSize.max = distributed ? 20 : 100;
+    if (distributed && packetSize.valueAsNumber > 20) packetSize.value = 20;
+    boardSeed.closest('label').hidden = boardSeed.disabled = !supportsCourse;
     boardCount.closest('label').hidden = boardCount.disabled = !course;
     boardLimit.closest('label').hidden = boardLimit.disabled = !course || boardCount.valueAsNumber > 1;
     form.elements.evalGames.min = course ? Math.max(1, boardCount.valueAsNumber || 1) : 1;
@@ -81,7 +86,8 @@ export function initTraining(refreshHistory) {
     if (live()) {
       const rounds = Math.ceil(target.valueAsNumber / games.valueAsNumber);
       byId('job-budget').textContent = '本批共 ' + count(rounds) + ' 轮，凑齐每轮局数自动训练，末轮使用余数。' +
-        '积压包含已分配的对局。生成模型只决定首批采样，训练从' +
+        (course ? '主机逐轮下发盘面，每包最多 20 局。评测期间采样机等待，请使用同版本客户端。' :
+          '积压包含已分配的对局。') + '训练从' +
         (job.checkpoint ? '当前检查点继续。' : '服务启动模型开始。') + '仅用于可信局域网，传输未加密。';
       return;
     }
@@ -131,6 +137,7 @@ export function initTraining(refreshHistory) {
   function render(next) {
     // Polls must not overwrite a new configuration being edited after a run.
     const closed = job?.lan && !next.lan;
+    const closedCourse = closed && job.lan.courseMode;
     const reset = !job || closed || Boolean(job.lan) !== Boolean(next.lan) || job.id !== next.id || (next.active && !job.active);
     const stopped = !next.active && ['stopped', 'failed'].includes(next.state) && (reset || job.active);
     const saved = job?.active && (!next.active || (next.progress?.round ?? 0) > (job.progress?.round ?? 1));
@@ -141,7 +148,7 @@ export function initTraining(refreshHistory) {
     if (job.models.includes(selected)) source.value = selected;
     const p = job.progress;
     if (reset || stopped) {
-      mode.value = job.lan ? 'host' : closed ? 'offline' : job.mode;
+      mode.value = job.lan || closedCourse ? 'host' : closed ? 'offline' : job.mode;
       byId('lan-addresses').replaceChildren(...job.addresses.map(ip => new Option(ip, ip)));
       if (job.lan) {
         address.value = job.lan.address;
@@ -158,9 +165,10 @@ export function initTraining(refreshHistory) {
       if (!generating()) games.value = job.settings.games;
       else if (!games.value) games.value = 500;
       for (const input of inputs) input.value = job.settings[input.name];
+      if (closedCourse) courseDefaults();
       const savedRounds = stopped && p ? p.round - (p.stage === 'saved' ? 0 : 1) : 0;
       const remaining = job.settings.targetGames - savedRounds * job.settings.games;
-      target.value = job.lan?.target ?? (closed ? Math.min(limit() || 1, 1000000)
+      target.value = job.lan?.target ?? (closed && !closedCourse ? Math.min(limit() || 1, 1000000)
         : remaining > 0 ? remaining : job.settings.targetGames);
       budget();
     }
@@ -176,7 +184,8 @@ export function initTraining(refreshHistory) {
     byId('job-source').textContent = '目录 · ' + job.directory;
     if (p) {
       const [name, unit] = stages[p.stage];
-      byId('job-phase').textContent = '第 ' + p.epoch + ' 代 · ' + name;
+      byId('job-phase').textContent = '第 ' + p.epoch + ' 代 · ' + name +
+        (p.course ? ' · 课程盘面 ' + p.course.board : '');
       byId('job-count').textContent = '第 ' + p.round + ' / ' + job.settings.epochs + ' 轮 · ' +
         (p.stage === 'saved' ? '累计 ' + count(p.totalGames) + ' 局' : count(p.done) + ' / ' + count(p.target) + ' ' + unit);
       progress.max = p.target;
@@ -216,6 +225,17 @@ export function initTraining(refreshHistory) {
         ? ' · 已回传 ' + count(lan.done) + ' / ' + count(lan.target) + ' 局 · 已训练 ' + count(lan.trained) +
           ' 局 · 积压 ' + count(lan.done - lan.trained + lan.assigned) + ' / ' + count(lan.backlog)
         : ' · 待训练共 ' + count(job.offlineGames) + ' 局');
+      if (lan.courseMode) {
+        const c = lan.course, r = lan.lastCourse;
+        const panel = byId('lan-summary');
+        panel.textContent += ' · 平均 ' + lan.gamesPerMinute + ' 局/分钟';
+        if (c) panel.textContent += ' · 第 ' + (c.index + 1) + ' 阶段 · 盘面 ' + c.board +
+          (c.count > 1 ? ' 起共 ' + c.count + ' 盘' : '') +
+          ' · 已掌握 ' + (r?.mastered ?? c.mastered) + ' 盘';
+        if (r) panel.textContent += ' · 上轮盘面 ' + r.board + ' 累计 ' + r.games + ' 局 · 连续达标 ' +
+          r.streak + ' 轮 · 对基线 ' + (100 * r.baseline.winRate).toFixed(1) + '% · 对冻结模型 ' +
+          (100 * r.frozen.winRate).toFixed(1) + '% · 均分 ' + r.frozen.meanScore.toFixed(1);
+      }
       if (lan.live) {
         if (job.state === 'completed') byId('job-hint').textContent = '采样与训练完成，可以关闭采样端口。';
         else if (job.state === 'running' && p?.stage === 'waiting') byId('job-hint').textContent = '等待本轮对局，已回传数据自动入队。';
@@ -283,10 +303,18 @@ export function initTraining(refreshHistory) {
   }
 
   form.addEventListener('input', budget);
+  function courseDefaults() {
+    if (!live() || !(form.elements.boardSeed.valueAsNumber > 0)) return;
+    follow.value = 'latest';
+    if (job.models.includes('latest')) source.value = 'latest';
+  }
+  form.elements.boardSeed.addEventListener('change', courseDefaults);
+  lanMode.addEventListener('change', courseDefaults);
   mode.addEventListener('change', () => {
     if (hosting()) {
       address.value = job.addresses[0] ?? '';
       if (job.models.includes('best')) source.value = 'best';
+      courseDefaults();
     }
     if (joining()) address.value = '';
     if (generating()) target.value = 100;
@@ -335,7 +363,7 @@ export function initTraining(refreshHistory) {
     if (!job || job.active || start.disabled) return;
     const network = { address: address.value.trim(), port: port.valueAsNumber };
     if (hosting()) {
-      const training = live() ? { live: true, follow: follow.value, backlog: backlog.valueAsNumber,
+      const training = live() ? { live: true, follow: follow.value, backlog: backlog.disabled ? games.valueAsNumber : backlog.valueAsNumber,
         resume: job.checkpoint, settings: { games: games.valueAsNumber, workers: workers.valueAsNumber,
           ...Object.fromEntries(inputs.filter(input => !input.disabled).map(input => [input.name, input.valueAsNumber])) } } : {};
       send('lan/open', { ...network, ...training, batch: packetSize.valueAsNumber, model: source.value, targetGames: target.valueAsNumber,

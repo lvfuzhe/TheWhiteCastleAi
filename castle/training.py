@@ -158,9 +158,12 @@ class Training:
                 options = data["settings"]
                 validate(options)
                 options = options | {"targetGames": hub.target, "simulations": hub.simulations}
+                hub.course_mode = bool(options.get("boardSeed"))
+                if hub.course_mode:
+                    hub.batch = min(hub.batch, 20)
                 hub.enable_training(
                     multiprocessing.get_context("spawn").Queue(),
-                    data.get("follow", "best"),
+                    data.get("follow", "latest" if hub.course_mode else "best"),
                     data.get("backlog", 2000),
                     options.get("games", PARAMETERS["games"][1]),
                 )
@@ -262,7 +265,6 @@ class Training:
                     "simulations": settings["simulations"],
                 }
             elif hub is not None:
-                argv.extend(["--import-dir", str(self.imports)])
                 argv = {"options": argv, "inbox": hub.inbox}
             elif mode != "local":
                 limit = current["offlineGames"] * (2 if mode == "mixed" else 1)
@@ -294,10 +296,12 @@ class Training:
                 event, value = connection.recv()
                 with self.lock:
                     if event == "progress":
+                        if self.hub and "boards" in value:
+                            self.hub.publish(value.pop("boards"), value["course"], value["epoch"])
                         self.progress = value
                         if self.hub and value["stage"] == "saved":
                             try:
-                                self.hub.saved(value["roundGames"])
+                                self.hub.saved(value["roundGames"], value.get("courseResult"))
                             except OSError, ValueError, KeyError, TypeError:
                                 self.hub.halted = True
                                 self.command.value = STOP

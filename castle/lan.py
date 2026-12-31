@@ -9,12 +9,13 @@ import socket
 import tempfile
 import threading
 import time
+from collections import deque
 from http.client import HTTPConnection, HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from .history import read_history, weight_id
-from .offline import LIMIT, generate, import_package, pending, read_package, verify_source
+from .offline import COURSE_FORMAT, LIMIT, generate, import_package, pending, read_package, verify_source
 from .state import check
 
 LEASE_SECONDS = 600
@@ -113,6 +114,10 @@ class Hub:
         self.follow = "fixed"
         self.backlog = target
         self.halted = False
+        self.course_mode = False
+        self.course = self.last_course = None
+        self.schedule = deque()
+        self.started = time.monotonic()
         self.seen = {int(n) for row in read_history(training.run) for n in row.get("importedIds", [])}
         self.seen.update(seed for _, _, seed in pending(training.imports, self.seen))
         self.leases = {}
@@ -128,7 +133,19 @@ class Hub:
         )
         self.inbox, self.follow, self.backlog = inbox, follow, backlog
 
-    def saved(self, games):
+    def publish(self, boards, course, epoch):
+        """Only the trainer knows the restored curriculum and the outcome of the last round."""
+        self.course = {**course, "epoch": epoch}
+        reserved = set()
+        for board in boards:
+            seed = secrets.randbelow(2**63 - 1) + 1
+            while seed in self.seen or seed in reserved:
+                seed = secrets.randbelow(2**63 - 1) + 1
+            reserved.add(seed)
+            self.schedule.append([board, seed])
+
+    def saved(self, games, result=None):
+        self.last_course = result
         self.trained += games
         if self.follow != "fixed":
             path = self.training.sources()[self.follow]
@@ -164,13 +181,20 @@ class Hub:
 
     def expire(self):
         now = time.monotonic()
-        self.leases = {k: v for k, v in self.leases.items() if v["until"] > now}
+        for ticket, lease in list(self.leases.items()):
+            if lease["until"] <= now:
+                self.schedule.extend(lease.get("schedule", []))
+                del self.leases[ticket]
 
     def status(self):
         self.expire()
         address, port = self.server.server_address
         return {
             "model": self.source,
+            "course": self.course,
+            "courseMode": self.course_mode,
+            "lastCourse": self.last_course,
+            "gamesPerMinute": round(60 * self.done / max(1, time.monotonic() - self.started), 2),
             "batch": self.batch,
             "address": address,
             "port": port,
@@ -210,6 +234,13 @@ class Hub:
                     and len(package["games"]) == lease["size"],
                     "采样参数不匹配",
                 )
+                check((package["format"] == COURSE_FORMAT) == self.course_mode, "采样模式不匹配")
+                if self.course_mode:
+                    actual = [[g.get("board", 0), g["seed"]] for g in package["games"]]
+                    check(
+                        package["courseEpoch"] == lease["courseEpoch"] and actual == lease["schedule"],
+                        "课程轮次或盘面不匹配",
+                    )
                 training = self.training
                 import_package(path, training.imports, training.run, training.initial)
             stored = training.imports / (digest.hex() + ".gz")
@@ -235,6 +266,8 @@ class Hub:
                 return self.assignment(ticket, lease)
         limit = min(self.target, self.trained + self.backlog)
         left = limit - self.done - sum(v["size"] for v in self.leases.values())
+        if self.course_mode:
+            left = min(left, len(self.schedule))
         if self.halted:
             return {"complete": True}
         if left == 0:
@@ -249,10 +282,17 @@ class Hub:
             "identity": self.identity,
             "epoch": self.epoch,
         }
+        if self.course_mode:
+            lease.update(
+                schedule=[self.schedule.popleft() for _ in range(size)],
+                courseEpoch=self.course["epoch"],
+                course=self.course,
+            )
         return self.assignment(ticket, lease)
 
     def assignment(self, ticket, lease):
         return {
+            **({k: lease[k] for k in ("course", "courseEpoch", "schedule")} if self.course_mode else {}),
             "ticket": ticket,
             "games": lease["size"],
             "simulations": self.simulations,
@@ -334,14 +374,26 @@ def collect(remote, workers, output, progress, check_stop):
                 version = (task["identity"], epoch)
             renewed = time.monotonic()
 
-            def report(ticket=ticket, count=count, **frame):
+            course = task.get("course")
+
+            def report(ticket=ticket, count=count, course=course, **frame):
                 nonlocal renewed
                 if time.monotonic() - renewed > 30:
                     call("/renew", ticket)
                     renewed = time.monotonic()
-                progress(**dict(frame, stage="generate", totalGames=count + frame["done"]))
+                progress(**dict(frame, stage="generate", totalGames=count + frame["done"], course=course))
 
-            path = generate(model, output, task["games"], workers, task["simulations"], report, check_stop)
+            path = generate(
+                model,
+                output,
+                task["games"],
+                workers,
+                task["simulations"],
+                report,
+                check_stop,
+                schedule=task.get("schedule"),
+                course_epoch=task.get("courseEpoch"),
+            )
             receipt = call("/submit", ticket + path.read_bytes())
             count += task["games"]
             progress(stage="uploaded", epoch=epoch, round=1, done=count, totalGames=count, target=count)
