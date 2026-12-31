@@ -10,7 +10,7 @@ const states = {
 const stages = {
   waiting: ['等待采样', '局'], uploaded: ['已回传，等待任务', '局'], generate: ['生成数据包', '局'], import: ['复盘导入对局', '局'],
   play: ['自博弈', '局'], update: ['网络更新', '次'], baseline: ['对基线评测', '组'],
-  champion: ['晋级评测', '组'], save: ['保存检查点', '次'], saved: ['已保存', '次']
+  frozen: ['专项冻结对手', '组'], champion: ['晋级评测', '组'], save: ['保存检查点', '次'], saved: ['已保存', '次']
 };
 
 async function request(path, body) {
@@ -60,6 +60,12 @@ export function initTraining(refreshHistory) {
     backlog.min = Math.min(target.valueAsNumber, games.valueAsNumber) || 1;
     options.hidden = sampling;
     for (const input of inputs) input.disabled = sampling;
+    const { boardSeed, boardCount, boardLimit } = form.elements;
+    const course = mode.value === 'local' && boardSeed.valueAsNumber > 0;
+    boardSeed.closest('label').hidden = boardSeed.disabled = mode.value !== 'local';
+    boardCount.closest('label').hidden = boardCount.disabled = !course;
+    boardLimit.closest('label').hidden = boardLimit.disabled = !course || boardCount.valueAsNumber > 1;
+    form.elements.evalGames.min = course ? Math.max(1, boardCount.valueAsNumber || 1) : 1;
     byId('lan-fields').hidden = address.disabled = port.disabled = !hosting() && !joining();
     byId('lan-batch').hidden = packetSize.disabled = !hosting();
     byId('lan-code').hidden = token.disabled = !joining();
@@ -93,10 +99,12 @@ export function initTraining(refreshHistory) {
     const rounds = Math.ceil(total / size);
     const text = total && size && games.validity.valid && target.validity.valid
       ? '共 ' + count(rounds) + ' 轮 · 末轮 ' + count(total % size || size) + ' 局 · 另评测 ' +
-        count(rounds * 4 * form.elements.evalGames.valueAsNumber) + ' 局'
+        count(rounds * (course ? 8 : 4) * form.elements.evalGames.valueAsNumber) + ' 局'
       : '请填写有效的追加总局数和每轮局数';
     const offline = importing() ? ' · 导入 ' + count(Math.ceil(total / (mode.value === 'mixed' ? 2 : 1))) + ' 局' : '';
-    byId('job-budget').textContent = text + offline;
+    const hint = course && boardCount.valueAsNumber === 1 && boardLimit.valueAsNumber > 0
+      ? ' · 自动换盘需至少 500 局，每个对手至少 16 组，连续 3 轮达标。到上限也会换盘。' : '';
+    byId('job-budget').textContent = text + offline + hint;
   }
 
   function controls() {
@@ -329,7 +337,7 @@ export function initTraining(refreshHistory) {
     if (hosting()) {
       const training = live() ? { live: true, follow: follow.value, backlog: backlog.valueAsNumber,
         resume: job.checkpoint, settings: { games: games.valueAsNumber, workers: workers.valueAsNumber,
-          ...Object.fromEntries(inputs.map(input => [input.name, input.valueAsNumber])) } } : {};
+          ...Object.fromEntries(inputs.filter(input => !input.disabled).map(input => [input.name, input.valueAsNumber])) } } : {};
       send('lan/open', { ...network, ...training, batch: packetSize.valueAsNumber, model: source.value, targetGames: target.valueAsNumber,
         simulations: simulations.valueAsNumber });
       return;
@@ -341,7 +349,7 @@ export function initTraining(refreshHistory) {
     }
     send('start', { mode: mode.value, model: source.value, resume: job.checkpoint, settings: {
       games: generating() ? 100 : games.valueAsNumber, targetGames: target.valueAsNumber,
-      ...Object.fromEntries(inputs.filter(input => input.validity.valid && input.value).map(input => [input.name, input.valueAsNumber])),
+      ...Object.fromEntries(inputs.filter(input => !input.disabled && input.validity.valid && input.value).map(input => [input.name, input.valueAsNumber])),
       workers: workers.valueAsNumber, simulations: simulations.valueAsNumber
     } });
   });

@@ -58,6 +58,25 @@ class TrainingWebTests(unittest.TestCase):
             time.sleep(0.1)
         self.fail(f"waiting for {state}, last status {job}")
 
+    @unittest.skipUnless(TRAINING, "requires torch")
+    def test_course_resume(self):
+        settings = {
+            "games": 1,
+            "targetGames": 1,
+            "workers": 1,
+            "simulations": 2,
+            "evalGames": 1,
+            "boardSeed": 42,
+            "boardLimit": 1,
+        }
+        for resume, board in ((False, 42), (True, 43)):
+            self.api("training/start", {"resume": resume, "settings": settings})
+            self.wait("completed")
+            course = self.api("training")["rows"][-1]["course"]
+            self.assertEqual(course["board"], board)
+            self.assertEqual(course["status"], "limit")
+            self.assertGreater(course["frozen"]["reviewed"], 0)
+
     def test_validation_and_no_arbitrary_output_paths(self):
         job = self.api("training/status")
         self.assertFalse(job["active"])

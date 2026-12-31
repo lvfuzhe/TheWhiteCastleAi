@@ -207,6 +207,34 @@ python -m castle.selfplay --run models/puct-demo --resume --preset 10k --target-
 
 只在受信任的私有网络和设备之间使用。配对码用于消息认证，传输未加密。请勿将采样端口映射到公网。连不上时检查局域网地址、端口、主机防火墙和两端时钟（偏差应小于 2 分钟）。请勿把配对码发给无关人员。
 
+## 固定盘面与自动换盘
+
+网页「本机自博弈训练」中，起始盘面种子 0 保持随机训练。正整数固定初始布局和首轮骰子，每局独立采样后续骰子、补牌、搜索和行动。建议用新训练目录，已有目录会沿用回放池。离线包和局域网采样仍使用随机盘面。
+
+| 设置 | 行为 |
+|---|---|
+| 种子 42、固定盘面数 1、上限 0 | 锁定第 42 盘 |
+| 种子 42、固定盘面数 5 | 按 42 至 46 循环训练，专项评测覆盖整个池 |
+| 种子 42、固定盘面数 1、上限 3000 | 从 42 开始，达标或达到上限后换盘 |
+
+每轮结束检查一次，上限可能超出不足一轮。达标要求当前盘至少训练 500 局，每个对手至少评测 16 组，连续三轮对规则基线胜率至少 90%、对入盘时冻结的网络胜率至少 70% 且平均分差为正。超限未达标的盘不进复习池。已掌握 1–5、6–20、21–50、超过 50 盘时，当前盘／复习／随机的概率依次为 70/20/10、50/30/20、30/40/30、20/30/50（%）。
+
+专项评测额外使用独立随机序列，每组交换座位打两局。对冻结模型时，每个游戏轮次抽查受评方第一个有多个选项的决策，用四倍搜索预算估计推荐行动与原行动的胜率差，负值记零，缺少估值则跳过。日志中的 reviewed 是有效样本数，winRegret 是平均差值，仅作诊断。晋级仍只看随机盘面对冠军的表现。
+
+```sh
+python -m castle.selfplay --initial-model models/puct/best.json --run models/course --board-seed 42 --board-limit 3000 --games 100 --target-games 3000 --simulations 32 --eval-games 32 --lr 0.000025 --updates 32
+python -m castle.selfplay --resume --run models/course --games 100 --target-games 1000 --simulations 32 --eval-games 32 --updates 32
+```
+
+续训自动恢复盘面、达标进度、复习池和冻结权重。显式传入 --board-seed 0 退出专项，改变起始种子或池大小重置进度。
+
+做三组对照时，分别用独立目录和同一份初始权重，保持每轮局数、更新次数、学习率和搜索预算一致。随机组使用 --board-seed 0，单盘组使用 --board-seed 42 --board-limit 0，五盘组使用 --board-seed 42 --board-count 5。将下列命令中的目录替换为各组目录，分别比较第 42 盘与 100 个未见盘面的结果。
+
+```sh
+python -m castle.selfplay --evaluate models/course/latest.json --opponent models/puct/best.json --board-seed 42 --seed 1234 --eval-games 32 --simulations 32
+python -m castle.selfplay --evaluate models/course/latest.json --opponent models/puct/best.json --seed 1234 --eval-games 100 --simulations 32
+```
+
 ## 多台电脑离线自博弈
 
 指定一台主机训练和评测，其他电脑只生成对局。所有电脑使用同一版本的代码和训练依赖。无需联网，手动搬运模型 JSON 和压缩对局包即可。只接收可信电脑的文件，复盘可以核对动作与结果，无法证明对方实际执行了所声明的搜索。

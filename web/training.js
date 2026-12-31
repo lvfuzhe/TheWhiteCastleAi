@@ -98,6 +98,16 @@ function render() {
   byId('training-config').textContent = '累计 ' + count(row.totalGames) + ' 局 · 每步 ' + row.simulations +
     ' 次搜索 · 学习率 ' + (row.lr ?? '—') + (row.device ? ' · ' + performanceText(row) : '');
   byId('training-charts').replaceChildren(...plots.map(spec => plot(spec, index)));
+  const c = row.course;
+  if (c) {
+    const state = { fixed: '锁定', training: '训练中', mastered: '已达标', limit: '到上限，未达标' };
+    const opening = c.settings.boardCount > 1 ? c.settings.boardCount + ' 盘轮换' : '专项评测盘 ' + c.board;
+    byId('training-config').textContent += ' · ' + opening + ' · ' + state[c.status] +
+      ' · 累计训练 ' + count(c.games) + ' 局 · 连续达标 ' + c.streak + ' 轮 · 已掌握 ' + c.mastered +
+      ' 盘 · 对基线 ' + percent(c.baseline.winRate) + ' · 对冻结模型 ' + percent(c.frozen.winRate) +
+      ' · 均分 ' + number(c.frozen.meanScore) + ' · 末 20% 均分 ' + number(c.frozen.bottom20Score) +
+      ' · 深搜复核 ' + count(c.frozen.reviewed) + ' 步 · 估计胜率损失 ' + percent(c.frozen.winRegret);
+  }
   const stats = row.baseline;
   const opponent = row.opponentEpoch ?? rows[index - 1]?.best ?? 0;
   byId('training-detail').textContent = '对基线 ' + stats.wins + '/' + stats.games + ' 胜 · 对第 ' +

@@ -22,13 +22,15 @@ from .state import FINISHED, check, new_game, outcome
 from .tree import decision_moves
 
 
-def duel(seed, policies, simulations, trace=None, monitor=None, check_stop=None, record=None):
-    s = new_game(seed)
+def duel(seed, policies, simulations, trace=None, monitor=None, check_stop=None, record=None, audit=None):
+    board, seed = seed if isinstance(seed, tuple) else (seed, seed)
+    s = new_game(board)
     # Neither spending more search nor drawing a card should change the actual dice.
     rolls = random.Random(f"rolls:{seed}")
     cards = random.Random(f"cards:{seed}")
     search = random.Random(f"search:{seed}")
     play = random.Random(f"play:{seed}")
+    reviewed = set()
     for _ in range(1024):
         if check_stop:
             check_stop()
@@ -64,6 +66,14 @@ def duel(seed, policies, simulations, trace=None, monitor=None, check_stop=None,
                     priors = [edge.prior for edge in tree.root.edges.values()]
                     monitor[1].append((priors, tree.root.prediction.win))
                 move = tree.root.best.move
+                if audit is not None and s.active == monitor[0] and s.round not in reviewed:
+                    reviewed.add(s.round)
+                    deeper = Search(s, ("win-rate", "win-rate"), policy)
+                    deeper.visit_policy(4 * simulations, random.Random(f"audit:{seed}:{s.round}"))
+                    best = deeper.root.best
+                    chosen = next(e for e in deeper.root.edges.values() if e.id == move.id)
+                    if chosen.value and best.value:
+                        audit.append((chosen is best, max(0.0, best.value.win - chosen.value.win)))
         step(s, move)
     raise ValueError("对局行动数超出上限。")
 
@@ -82,12 +92,17 @@ def labelled(trace, a, b, win):
     return [(*observation, pi, labels[seat]) for seat, observation, pi in trace]
 
 
-def pair(policy, opponent, seed, simulations, check_stop=None):
+def pair(policy, opponent, seed, simulations, check_stop=None, review=False):
+    audit = [] if review else None
     left, right = [], []
-    a, b, first = duel(seed, (policy, opponent), simulations, monitor=(0, left), check_stop=check_stop)
-    c, d, second = duel(seed, (opponent, policy), simulations, monitor=(1, right), check_stop=check_stop)
+    a, b, first = duel(
+        seed, (policy, opponent), simulations, monitor=(0, left), check_stop=check_stop, audit=audit
+    )
+    c, d, second = duel(
+        seed, (opponent, policy), simulations, monitor=(1, right), check_stop=check_stop, audit=audit
+    )
     totals = diagnostics(left, first) + diagnostics(right, 1 - second)
-    return first, 1 - second, (a - b + d - c) / 2, totals
+    return first, 1 - second, (a - b + d - c) / 2, totals, (a, d), audit or []
 
 
 def diagnostics(predictions, won):
@@ -102,7 +117,10 @@ def diagnostics(predictions, won):
 
 def summarize(pairs):
     n = len(pairs)
-    first, second, margins, totals = zip(*pairs)
+    first, second, margins, totals, *extra = zip(*pairs)
+    scores = sorted(x for pair in extra[0] for x in pair) if extra else []
+    low = scores[: math.ceil(len(scores) / 5)]
+    reviews = [item for group in extra[1] for item in group] if len(extra) > 1 else []
     wins = sum(first) + sum(second)
     rate = wins / (2 * n)
     count, entropy, normalized, correct, brier = np.sum(totals, axis=0).tolist()
@@ -118,6 +136,11 @@ def summarize(pairs):
         "wins": wins,
         "winRate": rate,
         "seatWins": [sum(first), sum(second)],
+        "reviewed": len(reviews),
+        "agreement": sum(a for a, _ in reviews) / len(reviews) if reviews else None,
+        "winRegret": sum(r for _, r in reviews) / len(reviews) if reviews else None,
+        "meanScore": sum(scores) / len(scores) if scores else None,
+        "bottom20Score": sum(low) / len(low) if low else None,
         "meanMargin": sum(margins) / n,
         "paired95": [max(0, rate - radius), min(1, rate + radius)],
     }
@@ -139,14 +162,23 @@ def _initialize(players, check_stop, endpoints):
 
 def _run(job, players, check_stop):
     mode, seed, simulations = job
-    policy, champion = players
+    policy, champion = players[:2]
+    if mode == "frozen":
+        champion = players[2]
     if mode == "generate":
         steps = []
         result = duel(seed, (policy, policy), simulations, [], check_stop=check_stop, record=steps)
         return {"seed": seed, "steps": steps, "result": list(result)}
     if mode == "play":
         return self_play(policy, seed, simulations, check_stop)
-    return pair(policy, BASELINE if mode == "baseline" else champion, seed, simulations, check_stop)
+    return pair(
+        policy,
+        BASELINE if mode == "baseline" else champion,
+        seed,
+        simulations,
+        check_stop,
+        review=mode == "frozen" or (mode == "champion" and isinstance(seed, tuple)),
+    )
 
 
 def _measured(job, players, check_stop):
@@ -165,9 +197,9 @@ def _worker(job):
 class Arena:
     """Share CPU parameters between rounds. Update only after all results have returned."""
 
-    def __init__(self, policy, champion, workers, check_stop=None, inference_device="cpu"):
+    def __init__(self, policy, champion, workers, check_stop=None, inference_device="cpu", frozen=None):
         self.check_stop = check_stop
-        self.players = policy, champion
+        self.players = (policy, champion, frozen) if frozen else (policy, champion)
         self.workers = workers
         self.pool = self.batcher = None
         self.predictions = 0

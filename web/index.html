@@ -95,6 +95,9 @@
               <label>并行进程数<input type="number" name="workers" min="1" max="32" required value="4"></label>
               <label>每步搜索次数<input type="number" name="simulations" min="1" max="4096" required value="96"></label>
               <div id="job-training-options">
+                <label>起始盘面种子（0 随机）<input type="number" name="boardSeed" min="0" max="1073741823" required></label>
+                <label>固定盘面数（1 可自动换盘）<input type="number" name="boardCount" min="1" max="1000" required></label>
+                <label>单盘训练上限（0 锁定）<input type="number" name="boardLimit" min="0" max="1000000" required></label>
                 <label>学习率<input type="number" name="lr" min="0" max="0.1" step="any" required></label>
                 <label>每个对手评测组数<input type="number" name="evalGames" min="1" max="1000" required></label>
                 <label>批大小<input type="number" name="batchSize" min="1" max="2048" required></label>

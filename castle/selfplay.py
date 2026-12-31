@@ -16,6 +16,7 @@ from torch.nn import functional as F
 from torch.nn.utils.rnn import pad_sequence
 
 from .arena import Arena, summarize
+from .curriculum import Course
 from .devices import DEVICES, fallback, resolve
 from .history import games_at, read_history, weight_id
 from .neural import DECAY_GAMES, FORMAT, Network, NeuralPolicy, batch
@@ -202,6 +203,7 @@ def _train(args, progress, check_stop):
     rows = []
     used = set()
     seed = args.seed
+    saved_course = None
     if args.resume:
         check(checkpoint.is_file(), "未找到 checkpoint.pt，请检查 --run 指定的续训目录。")
         state = torch.load(checkpoint, map_location="cpu", weights_only=True)
@@ -224,11 +226,34 @@ def _train(args, progress, check_stop):
             write_history(args.run, rows)
         total = state.get("totalGames", games_at(rows, epoch))
         best_total = state.get("bestGames", games_at(rows, best_epoch))
+        saved_course = state.get("curriculum")
         del state
 
     folder = getattr(args, "import_dir", None)
     initial = getattr(args, "initial_model", None)
     inbox = getattr(args, "inbox", None)
+    course = Course(**saved_course["course"]) if saved_course else None
+    board = getattr(args, "board_seed", None)
+    if board is not None and (not course or course.start != board):
+        course = Course(board, 3000, 1) if board else None
+        saved_course = None
+    frozen = reference = None
+    if course:
+        check(not folder and inbox is None, "专项训练仅支持本地自博弈。")
+        if args.board_limit is not None:
+            course.limit = args.board_limit
+        if args.board_count is not None and args.board_count != course.count:
+            course = Course(course.start, course.limit, args.board_count)
+            saved_course = None
+        if getattr(args, "auto_eval_games", False):
+            args.eval_games = max(16, course.count, args.eval_games)
+        check(args.eval_games >= course.count, "评测组数须至少覆盖全部固定盘面。")
+        frozen = copy.deepcopy(net)
+        if saved_course:
+            frozen.load_state_dict(saved_course["weights"])
+        reference = NeuralPolicy(frozen)
+        reference.margin_weight = args.margin_weight
+    del saved_course
     buffer = deque()
     if folder and inbox is None:
         entries = list(pending(folder, used, args.run, initial))
@@ -264,7 +289,7 @@ def _train(args, progress, check_stop):
         f"parameters={sum(p.numel() for p in net.parameters())} seed={seed} resumedEpoch={epoch} lr={lr}",
         flush=True,
     )
-    with Arena(policy, best, args.workers, check_stop, inference) as arena:
+    with Arena(policy, best, args.workers, check_stop, inference, frozen=reference) as arena:
         start_epoch = epoch + 1
 
         def metrics():
@@ -312,6 +337,8 @@ def _train(args, progress, check_stop):
                     replay.extend(game)
                     notify("import", len(imported), count)
             seeds = [rng.randrange(1, 2**30) for _ in range(games - len(imported))]
+            if course:
+                seeds = course.schedule(seeds, epoch)
             for game in arena.run("play", seeds, args.simulations, notify if progress and seeds else None):
                 decisions += len(game)
                 replay.extend(game)
@@ -326,10 +353,21 @@ def _train(args, progress, check_stop):
             net.prior_remaining.sub_(games).clamp_(min=0)
             losses = fit_round(learner, pool, size, updates, rng, notify)
             arena.sync()
-            start = 2**30 + rng.randrange(2**30 - args.eval_games)
+            evaluation = random.Random(f"evaluation:{seed}:{epoch}")
+            start = 2**30 + evaluation.randrange(2**30 - args.eval_games)
             stats = arena.evaluate(
                 range(start, start + args.eval_games), args.simulations, notify if progress else None
             )
+            if course:
+                cases = course.evaluation(start, args.eval_games)
+                results = [
+                    summarize(list(arena.run(mode, cases, args.simulations, notify if progress else None)))
+                    for mode in ("baseline", "frozen")
+                ]
+                stats["course"] = course.finish(seeds, *results)
+                if stats["course"]["status"] in ("mastered", "limit"):
+                    frozen.load_state_dict(net.state_dict())
+                    arena.sync()
             notify("save", 0, 1)
             if total is not None:
                 total += games
@@ -367,6 +405,7 @@ def _train(args, progress, check_stop):
                 checkpoint,
                 {
                     "format": FORMAT,
+                    "curriculum": course.snapshot(frozen) if course else None,
                     "totalGames": total,
                     "bestGames": best_total,
                     "report": report,
@@ -450,13 +489,25 @@ def parse_args(argv=None):
     parser.add_argument("--capacity", type=int, help="replay capacity in decisions")
     parser.add_argument("--updates", type=int, help="gradient steps per round, 0 for automatic")
     parser.add_argument("--lr", type=float, help="override learning rate (default: saved rate or 0.0003)")
+    parser.add_argument("--board-seed", type=int, help="opening seed, 0 disables curriculum")
+    parser.add_argument("--board-limit", type=int, help="focus games per opening, 0 locks it")
+    parser.add_argument("--board-count", type=int, help="rotate a static pool when greater than one")
     args = parser.parse_args(argv)
+    if (
+        not 0 <= (args.board_seed or 0) < 2**30
+        or (args.board_limit or 0) < 0
+        or (args.board_count is not None and not 1 <= args.board_count <= 1000)
+    ):
+        parser.error("盘面参数超出范围。")
+    if args.board_seed and args.import_dir:
+        parser.error("专项训练仅支持本地自博弈。")
     if args.mix_local and not args.import_dir:
         parser.error("--mix-local 需要 --import-dir。")
     if args.import_dir and (args.evaluate or args.epochs != 1 or not (args.resume or args.initial_model)):
         parser.error("离线训练须指定 --resume 或 --initial-model，用 --target-games 限制局数。")
     if args.preset and args.evaluate:
         parser.error("--preset 只用于训练。")
+    args.auto_eval_games = args.eval_games is None
     defaults = TEN_K if args.preset else SMALL
     for key, value in defaults.items():
         if getattr(args, key) is None:
@@ -495,6 +546,8 @@ def main():
         policy = Policy.load(args.evaluate)
         policy.margin_weight = args.margin_weight
         seeds = range(start, start + args.eval_games)
+        if args.board_seed:
+            seeds = [(args.board_seed, x) for x in seeds]
         if args.compare_margin:
             check(hasattr(policy, "predict"), "分差对照需要神经网络。")
             control = copy.copy(policy)
@@ -507,8 +560,8 @@ def main():
                         "marginWeight": args.margin_weight,
                         "seed": args.seed,
                         "simulations": args.simulations,
-                        "pairWins": sum(a + b == 2 for a, b, _, _ in pairs),
-                        "pairLosses": sum(a + b == 0 for a, b, _, _ in pairs),
+                        "pairWins": sum(a + b == 2 for a, b, *_ in pairs),
+                        "pairLosses": sum(a + b == 0 for a, b, *_ in pairs),
                         **arena.metrics(),
                         **summarize(pairs),
                     }
