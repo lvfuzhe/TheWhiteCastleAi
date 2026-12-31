@@ -21,17 +21,17 @@ RUN, PAUSE, FINISH, STOP = range(4)
 PARAMETERS = {
     "device": ("--device", "auto", None, None),
     "inferenceDevice": ("--inference-device", "auto", None, None),
-    "epochs": ("--epochs", 30, 1, 500),
-    "targetGames": ("--target-games", 15000, 1, 1000000),
+    "epochs": ("--epochs", 20, 1, 500),
+    "targetGames": ("--target-games", 10000, 1, 1000000),
     "games": ("--games", TEN_K["games"], 1, 10000),
-    "simulations": ("--simulations", 64, 1, 4096),
+    "simulations": ("--simulations", 96, 1, 4096),
     "workers": ("--workers", TEN_K["workers"], 1, 32),
-    "evalGames": ("--eval-games", 8, 1, 1000),
+    "evalGames": ("--eval-games", 32, 1, 1000),
     "batchSize": ("--batch-size", TEN_K["batch_size"], 1, 2048),
-    "capacity": ("--capacity", TEN_K["capacity"], 1, 262144),
+    "capacity": ("--capacity", 131072, 1, 262144),
     "updates": ("--updates", TEN_K["updates"], 0, 10000),
-    "lr": ("--lr", 0.00005, 0, 0.1),
-    "saveEvery": ("--save-every", 10, 0, 10000),
+    "lr": ("--lr", 0.000025, 0, 0.1),
+    "saveEvery": ("--save-every", 5, 0, 10000),
 }
 
 

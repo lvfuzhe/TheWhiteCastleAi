@@ -62,15 +62,15 @@ class TrainingWebTests(unittest.TestCase):
         job = self.api("training/status")
         self.assertFalse(job["active"])
         for key, value in {
-            "lr": 0.00005,
-            "simulations": 64,
-            "evalGames": 8,
-            "targetGames": 15000,
+            "lr": 0.000025,
+            "simulations": 96,
+            "evalGames": 32,
+            "targetGames": 10000,
             "games": 500,
-            "epochs": 30,
-            "saveEvery": 10,
+            "epochs": 20,
+            "saveEvery": 5,
             "batchSize": 256,
-            "capacity": 65536,
+            "capacity": 131072,
         }.items():
             self.assertEqual(job["settings"][key], value)
         validate({"lr": 0.00002, "saveEvery": 0, "updates": 12})
@@ -203,5 +203,5 @@ class TrainingWebTests(unittest.TestCase):
         self.assertEqual(status["settings"]["games"], 500)
         self.assertEqual(status["settings"]["updates"], 0)
         self.assertEqual(status["settings"]["batchSize"], 256)
-        self.assertEqual(status["settings"]["capacity"], 65536)
-        self.assertEqual(status["settings"]["epochs"], 30)
+        self.assertEqual(status["settings"]["capacity"], 131072)
+        self.assertEqual(status["settings"]["epochs"], 20)
